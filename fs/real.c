@@ -415,6 +415,15 @@ int realfs_poll(struct fd *fd) {
     return p.revents;
 }
 
+// A shared file mapping keeps a duplicate host descriptor (closed with the
+// mapping) so mremap can grow it over the same file: rpm's ndb database
+// (openSUSE) grows its mmap'ed index files that way. Without one, mremap
+// still fails as before.
+static void realfs_keep_mapping_fd(struct mem *mem, page_t start, struct fd *fd) {
+    struct pt_entry *entry = mem_pt(mem, start);
+    if (entry && entry->data->host_fd < 0)
+        entry->data->host_fd = fcntl(fd->real_fd, F_DUPFD_CLOEXEC, 0);
+}
 int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off_t offset, int prot, int flags) {
     if ((flags & MMAP_SHARED) && (prot & P_WRITE)) {
         int err = file_caps_strip(fd); if (err) return err;
@@ -446,7 +455,9 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
-                return pt_map(mem, start, pages, memory, correction, prot);
+                int err = pt_map(mem, start, pages, memory, correction, prot);
+                if (err == 0) realfs_keep_mapping_fd(mem, start, fd);
+                return err;
             }
             int saved = errno;
             if (runtime_memory_failure) runtime_memory_failure("mmap shared file", 0, map_size, mmap_prot, mmap_flags, saved);
@@ -505,7 +516,9 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         return result;
     }
 
-    return pt_map(mem, start, pages, memory, correction, prot);
+    int err = pt_map(mem, start, pages, memory, correction, prot);
+    if (err == 0 && (mmap_flags & MAP_SHARED)) realfs_keep_mapping_fd(mem, start, fd);
+    return err;
 }
 
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
@@ -526,13 +539,9 @@ int realfs_getpath(struct fd *fd, char *buf) {
      * Detect and translate back to the Linux path. */
     char linux_path[MAX_PATH];
     if (fakefs_bind_mount_resolve_path(buf, linux_path, sizeof(linux_path))) {
-        if (strstr(buf, "minis") != NULL)
-            fprintf(stderr, "realfs_getpath: bind_mount_resolve OK: \"%s\" -> \"%s\"\n", buf, linux_path);
         strlcpy(buf, linux_path, MAX_PATH);
         return 0;
     }
-    if (strstr(buf, "minis") != NULL)
-        fprintf(stderr, "realfs_getpath: bind_mount_resolve MISS: F_GETPATH=\"%s\" source=\"%s\"\n", buf, fd->mount->source);
 
     if (strcmp(fd->mount->source, "/") != 0 || strcmp(buf, "/") == 0) {
         size_t source_len = strlen(fd->mount->source);

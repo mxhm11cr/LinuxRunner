@@ -1,0 +1,172 @@
+From fb1d8bfff5325942b51ea2d832ff27aab67e1c7d Mon Sep 17 00:00:00 2001
+From: LinuxRunner <mxhm11cr@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 19:51:52 +0100
+Subject: [PATCH] kosmickrisp: transform feedback with a fragment shader links
+ on Metal
+
+Generate the XFB pass-through GS after VS/FS varying optimisation (it copies
+the VS's final outputs, types and component counts) and trim the GS
+rasterization VS outputs to the components the FS reads: Metal links vertex
+outputs to fragment inputs by exact type, and transform-feedback-only
+components packed into a varying slot are not rasterized.
+
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 102 +++++++++++++++++++++++++----
+ 1 file changed, 91 insertions(+), 11 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index db3f6a0..1123831 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1067,6 +1067,62 @@ kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
+    ralloc_free(nir);
+ }
+ 
++/* Components per varying slot the FS reads (0: slot not read). */
++static void
++kk_gather_fs_input_components(nir_shader *fs, uint8_t comps[NUM_TOTAL_VARYING_SLOTS])
++{
++   memset(comps, 0, NUM_TOTAL_VARYING_SLOTS);
++   nir_foreach_function_impl(impl, fs) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
++            if (load->intrinsic != nir_intrinsic_load_input &&
++                load->intrinsic != nir_intrinsic_load_interpolated_input &&
++                load->intrinsic != nir_intrinsic_load_per_primitive_input)
++               continue;
++            unsigned slot = nir_intrinsic_io_semantics(load).location;
++            if (slot < NUM_TOTAL_VARYING_SLOTS)
++               comps[slot] = MAX2(comps[slot], nir_intrinsic_component(load) +
++                                                  load->def.num_components);
++         }
++      }
++   }
++}
++
++/* Metal links VS outputs to FS inputs by exact type: the GS rasterization VS
++ * only feeds the rasterizer (transform feedback was written from its own
++ * copy), so its outputs are trimmed to the components the FS reads. Packed
++ * transform-feedback-only components sharing a slot are dropped here. */
++static bool
++kk_trim_rast_outputs(nir_builder *b, nir_intrinsic_instr *store, void *data)
++{
++   const uint8_t *fs_comps = data;
++   if (store->intrinsic != nir_intrinsic_store_output)
++      return false;
++   unsigned slot = nir_intrinsic_io_semantics(store).location;
++   if (slot < VARYING_SLOT_VAR0 || slot >= NUM_TOTAL_VARYING_SLOTS || !fs_comps[slot])
++      return false;
++   unsigned first = nir_intrinsic_component(store);
++   unsigned want = fs_comps[slot];
++   if (first + store->src[0].ssa->num_components <= want)
++      return false;
++   if (first >= want) {
++      nir_instr_remove(&store->instr);
++      return true;
++   }
++   b->cursor = nir_before_instr(&store->instr);
++   unsigned keep = want - first;
++   nir_def *value = nir_trim_vector(b, store->src[0].ssa, keep);
++   nir_src_rewrite(&store->src[0], value);
++   nir_intrinsic_set_write_mask(store, nir_intrinsic_write_mask(store) & BITFIELD_MASK(keep));
++   return true;
++}
++
++static _Thread_local uint8_t kk_next_fs_input_components[NUM_TOTAL_VARYING_SLOTS];
++static _Thread_local bool kk_next_fs_input_components_valid;
++
+ static VkResult
+ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+                   struct kk_shader *prev_stage,
+@@ -1203,6 +1259,9 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+ 
+       /* From here on, nir is the rasterization VS of the GS */
+       nir = rast;
++      if (kk_next_fs_input_components_valid)
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, kk_trim_rast_outputs,
++                  nir_metadata_control_flow, kk_next_fs_input_components);
+ 
+       /* poly selects the rasterized vertex through shader_temp variables,
+        * localize them so msl_optimize_nir turns them into SSA */
+@@ -1778,6 +1837,7 @@ kk_xfb_passthrough_gs(struct kk_device *dev, nir_shader *vs,
+        * must be float, and the FS inputs must match the VS's own types. */
+       key->output_types[i] = nir_type_float32;
+    }
++   uint64_t written_comps_set = 0;
+    nir_foreach_function_impl(impl, vs) {
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
+@@ -1787,8 +1847,17 @@ kk_xfb_passthrough_gs(struct kk_device *dev, nir_shader *vs,
+             if (store->intrinsic != nir_intrinsic_store_output)
+                continue;
+             unsigned slot = nir_intrinsic_io_semantics(store).location;
+-            if (slot < NUM_TOTAL_VARYING_SLOTS)
+-               key->output_types[slot] = nir_intrinsic_src_type(store);
++            if (slot >= NUM_TOTAL_VARYING_SLOTS)
++               continue;
++            key->output_types[slot] = nir_intrinsic_src_type(store);
++            /* Metal also matches vector sizes: as many components as the VS
++             * writes (the FS reads that many after varying optimisation). */
++            unsigned comps = nir_intrinsic_component(store) +
++                             util_last_bit(nir_intrinsic_write_mask(store));
++            if (!(written_comps_set & BITFIELD64_BIT(slot)) ||
++                comps > key->output_components[slot])
++               key->output_components[slot] = comps;
++            written_comps_set |= BITFIELD64_BIT(slot);
+          }
+       }
+    }
+@@ -1888,15 +1957,6 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+     * require both vertex and fragment, we may need to provide a pass-through
+     * fragment. */
+    uint32_t total_shaders = shader_count;
+-   if (xfb_gs_index >= 0) {
+-      nir_shader *gs = kk_xfb_passthrough_gs(dev, nir_shaders[0], state, features);
+-      if (gs == NULL)
+-         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+-      for (uint32_t i = shader_count; i > (uint32_t)xfb_gs_index; --i)
+-         nir_shaders[i] = nir_shaders[i - 1u];
+-      nir_shaders[xfb_gs_index] = gs;
+-      total_shaders += 1u;
+-   }
+    /* Real shaders requested by the caller; generated ones follow or sit at
+     * xfb_gs_index. */
+    const uint32_t real_shaders = shader_count;
+@@ -1926,11 +1986,31 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    nir_opt_varyings_bulk(nir_shaders, total_shaders, true, UINT32_MAX,
+                          UINT32_MAX, nir_opts, NULL, NULL);
+ 
++   /* The XFB pass-through GS goes in after the VS and FS varyings are paired
++    * (it copies the VS's final outputs one to one, so the rasterization VS
++    * poly builds from it matches the FS inputs Metal links against). */
++   if (xfb_gs_index >= 0) {
++      nir_shader *gs = kk_xfb_passthrough_gs(dev, nir_shaders[0], state, features);
++      if (gs == NULL)
++         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++      for (uint32_t i = total_shaders; i > (uint32_t)xfb_gs_index; --i)
++         nir_shaders[i] = nir_shaders[i - 1u];
++      nir_shaders[xfb_gs_index] = gs;
++      total_shaders += 1u;
++   }
++
+    for (uint32_t i = 0; i < total_shaders; i++) {
+       struct kk_shader *prev_stage = i > 0 ? shaders[i - 1] : NULL;
++      /* A GS's rasterization VS is trimmed to what the FS after it reads */
++      kk_next_fs_input_components_valid =
++         nir_shaders[i]->info.stage == MESA_SHADER_GEOMETRY && i + 1u < total_shaders &&
++         nir_shaders[i + 1u]->info.stage == MESA_SHADER_FRAGMENT;
++      if (kk_next_fs_input_components_valid)
++         kk_gather_fs_input_components(nir_shaders[i + 1u], kk_next_fs_input_components);
+       result =
+          kk_compile_shader(dev, nir_shaders[i], prev_stage, vertex_robustness,
+                            state, pAllocator, &shaders[i], apply_wa19);
++      kk_next_fs_input_components_valid = false;
+ 
+       if (result != VK_SUCCESS) {
+          /* Clean up all the shaders before this point */
+-- 
+2.54.0 (Apple Git-157)
+

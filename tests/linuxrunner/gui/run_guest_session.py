@@ -104,7 +104,7 @@ if a.prepare_support:
  if a.mode=='desktop':
   preparation += "\ngcc desktop-probe.c -O2 -Wall -Wextra -lX11 -o desktop-probe.fixture\nchmod 755 desktop-probe.fixture\nverify_elf GUI_FIXTURE \"$PWD/desktop-probe.fixture\"\nmv desktop-probe.fixture desktop-probe\n"
  with (out/'prepare-support.log').open('w') as log:
-  subprocess.run([str(runtime),'-f',str(pathlib.Path(a.rootfs).resolve()),'/bin/sh','-ec',preparation,'/home/mobile/Downloads/.linuxrunner/gui/fixture-prepare'],env=env,stdout=log,stderr=subprocess.STDOUT,timeout=120,check=True)
+  subprocess.run([str(runtime),'-f',str(pathlib.Path(a.rootfs).resolve()),'/bin/sh','-ec',preparation,'/home/mobile/Downloads/.linuxrunner/gui/fixture-prepare'],env=env,stdout=log,stderr=subprocess.STDOUT,timeout=600,check=True)
 if a.baseline_input and a.eager_input:raise SystemExit('Choose legacy or eager input, not both')
 (session/'input-mode').write_text('eager' if a.eager_input else 'legacy');(session/'input-mode').chmod(0o600)
 (session/'vnc-timing').write_text(a.vnc_timing);(session/'vnc-timing').chmod(0o600)

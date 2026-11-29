@@ -36,6 +36,19 @@ static inline uint64_t host_ctx_aarch64_pc(const ucontext_t *uc)
 #endif
 }
 
+// x29 (frame pointer): a separate field in Darwin's thread state.
+static inline uint64_t host_ctx_aarch64_fp(const ucontext_t *uc)
+{
+#if defined(__APPLE__)
+    return uc->uc_mcontext->__ss.__fp;
+#elif defined(__linux__)
+    return uc->uc_mcontext.regs[29];
+#else
+    (void)uc;
+    return 0;
+#endif
+}
+
 static inline uint64_t host_ctx_aarch64_sp(const ucontext_t *uc)
 {
 #if defined(__APPLE__)

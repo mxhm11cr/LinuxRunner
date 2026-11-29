@@ -349,6 +349,11 @@ void task_discard_unstarted(struct task *task);
 void task_run_current(void);
 
 extern void (*exit_hook)(struct task *task, int code);
+// Called once when guest init (pid 1) has exited and the system is halted
+// (tasks stopped, filesystems unmounted). When set, the host process keeps
+// running (the iOS app shows recovery instead of terminating); when NULL the
+// host process exits, as the command-line runtime always did.
+extern void (*halt_hook)(int status);
 
 #define superuser() (current != NULL && current->euid == 0)
 

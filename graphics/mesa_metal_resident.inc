@@ -26,9 +26,10 @@ struct resident {
  unsigned id,width,height,format,channels;
  GLenum internal,type;   // GL internal format; client type for transfers
  uint64_t metal_gen;
+ uint64_t sampler_gen;unsigned sampler_key[5];int sampler_valid;   // last LR_GPU_RES_SAMPLER: Metal generation and parameters it was made for
  int in_use;
 };
-struct texture_query {GLuint texture,sampler;uint64_t epoch;GLint internal,w,h,base,min,mag,ws,wt,compare,mode,decode,swizzle[4];};
+struct texture_query {GLuint texture,sampler;uint64_t epoch,tex_gen;GLint internal,w,h,base,min,mag,ws,wt,compare,mode,decode,swizzle[4];};
 struct resident_state {
  struct texture_query texture_queries[32];
  uint16_t find_hint[1024];   // (name,part) -> record index + 1; verified on use, a miss scans
@@ -41,7 +42,7 @@ struct resident_state {
  uint64_t uploads,writebacks,draws,clears,syncs,gpu_clears,mesa_draws;
 };
 // Share-group generations (texture names are shared within a group).
-struct texture_generation {uintptr_t group;GLuint name;uint64_t gen,mesa_gen;};
+struct texture_generation {uintptr_t group;GLuint name;uint64_t gen,mesa_gen,undefined_gen;};   // undefined_gen: contents undefined since (storage allocated, no data)
 static struct texture_generation generations[RESIDENT_TEXTURES];
 static pthread_mutex_t generation_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t window_generation_base=1ull<<62;
@@ -55,7 +56,20 @@ static _Atomic int bridge_retired;
 // draw. If an application reaches one of those entry points around the hooks
 // (provider_change), the cache stays off for the process.
 static _Atomic uint64_t texture_epoch=1;static _Atomic int texture_epoch_unsafe;
-static inline void texture_state_changed(void){atomic_fetch_add_explicit(&texture_epoch,1,memory_order_relaxed);}
+static void report_reasonf(const char *format,...) __attribute__((format(printf,1,2)));
+static LR_TLS const char *active_via;   // GL entry point being hooked (activity and report reasons)
+static inline void texture_state_changed(void){atomic_fetch_add_explicit(&texture_epoch,1,memory_order_relaxed);report_reasonf("epoch:%s",active_via?active_via:"?");}
+// Per-texture state generations (hashed by name; a shared slot only invalidates
+// more, never less): texture entry points with a known texture bump its slot
+// instead of the global epoch, so other textures keep their cached queries.
+#define TEXTURE_GEN_SLOTS 4096u
+static _Atomic uint64_t texture_gens[TEXTURE_GEN_SLOTS];
+static inline uint64_t texture_gen(GLuint name){return atomic_load_explicit(&texture_gens[name%TEXTURE_GEN_SLOTS],memory_order_relaxed);}
+static inline void texture_named_changed(GLuint name){if(!name){texture_state_changed();return;}atomic_fetch_add_explicit(&texture_gens[name%TEXTURE_GEN_SLOTS],1,memory_order_relaxed);report_reasonf("texgen:%s",active_via?active_via:"?");}
+static GLuint bound_texture(GLenum target);
+// Only 2D textures are cached (resident_sampler reads GL_TEXTURE_2D bindings) and
+// a texture name keeps its target for life: other targets cannot affect entries.
+static inline void texture_target_changed(GLenum target){if(target!=GL_TEXTURE_2D)return;texture_named_changed(bound_texture(target));}
 
 static _Atomic uint64_t bridge_retired_ns,bridge_retired_frames;   // when retirement happened (stats: FPS after it)
 static int resident_enabled(void){
@@ -300,7 +314,7 @@ static int resident_writeback(struct bridge_context *c,struct resident *r){
   }
   glBindTexture(GL_TEXTURE_2D,prior);
  }
- pixel_end(&unpack,0);free(pixels);s->writebacks++;report_add(r->name?REPORT_WRITEBACK:REPORT_WRITEBACK_WINDOW,started,bytes);report_reasonf("wbfmt:%x-%x-%ux%u",r->internal,r->part,r->width,r->height);return 1;
+ pixel_end(&unpack,0);free(pixels);s->writebacks++;report_add(r->name?REPORT_WRITEBACK:REPORT_WRITEBACK_WINDOW,started,bytes);report_reasonf("wbwhy:%s",last_sync_reason);report_reasonf("wbfmt:%x-%x-%ux%u",r->internal,r->part,r->width,r->height);return 1;
 }
 
 // Bring Mesa up to date for every texture this context holds newer in Metal.
@@ -322,9 +336,28 @@ static void resident_sync(struct bridge_context *c,GLuint only_name,int only){
   else note("resident_writeback_failed name=%u part=%d",r->name,r->part);
  }
  resident_reentry--;resident_errors_end(c,pending);
+ // The newest copy may be another sharing context's Metal image (contexts of
+ // one thread no longer sync everything at flush/present): bring it into Mesa
+ // from there. Only same-thread peers are used; see resident_group_cross_thread.
+ static LR_TLS int pulling;
+ if(only&&only_name&&!pulling){
+  pthread_mutex_lock(&generation_lock);struct texture_generation *g=generation_entry(resident_group(c,only_name),only_name,0);
+  uint64_t gen=g?g->gen:0;int stale=g&&g->mesa_gen!=g->gen;pthread_mutex_unlock(&generation_lock);
+  if(stale){struct bridge_context *peer=NULL;pthread_mutex_lock(&records);
+   for(unsigned i=0;i<CONTEXTS&&!peer;i++){struct bridge_context *o=&contexts[i];if(o==c||!o->handle||o->deleted||o->group!=c->group||(o->owner&&o->owner!=c->owner)||!o->resident)continue;   /* current on another thread: not ours to use */
+    for(unsigned k=0;k<o->resident->limit;k++){struct resident *r=&o->resident->record[k];if(r->in_use&&r->name==only_name&&r->metal_gen==gen){peer=o;break;}}}
+   pthread_mutex_unlock(&records);
+   if(peer){pulling=1;report_reasonf("sync:peer-pull");resident_sync(peer,only_name,1);pulling=0;}}
+ }
+}
+// Storage (re)allocated without data: like a Mesa write, but contents undefined.
+static void resident_mesa_undefined(struct bridge_context *c,GLuint name){
+ pthread_mutex_lock(&generation_lock);struct texture_generation *g=generation_entry(resident_group(c,name),name,1);
+ if(g){g->gen=++generation_clock;g->mesa_gen=g->gen;g->undefined_gen=g->gen;}pthread_mutex_unlock(&generation_lock);
 }
 // Mesa wrote this texture: Metal copies everywhere are stale; Mesa is current.
 static void resident_mesa_wrote(struct bridge_context *c,GLuint name){
+ report_reasonf("mw:%s",active_via?active_via:"?");
  pthread_mutex_lock(&generation_lock);struct texture_generation *g=generation_entry(resident_group(c,name),name,1);
  if(g){g->gen=++generation_clock;g->mesa_gen=g->gen;}pthread_mutex_unlock(&generation_lock);
 }
@@ -333,6 +366,9 @@ static int resident_ensure(struct bridge_context *c,struct resident *r){
  pthread_mutex_lock(&generation_lock);struct texture_generation *g=generation_entry(resident_group(c,r->name),r->name,1);
  uint64_t gen=g?g->gen:0;int stale=g&&r->metal_gen!=g->gen,mesa_current=g&&g->mesa_gen==g->gen;pthread_mutex_unlock(&generation_lock);
  if(!g)return 0;if(!stale)return 1;
+ // Freshly allocated storage (no data): its contents are undefined in GL, so
+ // the Metal image needs no upload to be current.
+ {pthread_mutex_lock(&generation_lock);g=generation_entry(resident_group(c,r->name),r->name,1);int undefined=g&&g->undefined_gen&&g->undefined_gen==g->gen;if(undefined)r->metal_gen=g->gen;pthread_mutex_unlock(&generation_lock);if(undefined){report_reasonf("ensure:undefined");return 1;}}
  // Another part of this texture may be newer in this context's Metal copy
  // (a depth write leaves the stencil part behind): bring Mesa up to date first.
  if(!mesa_current){resident_sync(c,r->name,1);pthread_mutex_lock(&generation_lock);g=generation_entry(resident_group(c,r->name),r->name,1);gen=g?g->gen:0;mesa_current=g&&g->mesa_gen==g->gen;pthread_mutex_unlock(&generation_lock);}
@@ -412,7 +448,7 @@ static unsigned resident_sampler(struct bridge_context *c,GLint unit,const struc
  if(!texture){report_reasonf("rs:no-2d-texture");goto done;}
  struct resident_state *rs=resident_state(c);uint64_t epoch=atomic_load_explicit(&texture_epoch,memory_order_relaxed);
  struct texture_query *tq=rs&&!atomic_load_explicit(&texture_epoch_unsafe,memory_order_relaxed)?&rs->texture_queries[((unsigned)texture*7u+(unsigned)sampler)%32u]:NULL;
- if(tq&&tq->epoch==epoch&&tq->texture==(GLuint)texture&&tq->sampler==(GLuint)sampler){internal=tq->internal;w=tq->w;h=tq->h;base=tq->base;min=tq->min;mag=tq->mag;ws=tq->ws;wt=tq->wt;compare=tq->compare;mode=tq->mode;decode=tq->decode;memcpy(swizzle,tq->swizzle,sizeof swizzle);}
+ if(tq&&tq->epoch==epoch&&tq->tex_gen==texture_gen((GLuint)texture)&&tq->texture==(GLuint)texture&&tq->sampler==(GLuint)sampler){internal=tq->internal;w=tq->w;h=tq->h;base=tq->base;min=tq->min;mag=tq->mag;ws=tq->ws;wt=tq->wt;compare=tq->compare;mode=tq->mode;decode=tq->decode;memcpy(swizzle,tq->swizzle,sizeof swizzle);}
  else{
  glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&internal);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&h);
  glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,&base);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_SWIZZLE_RGBA,swizzle);
@@ -420,7 +456,7 @@ static unsigned resident_sampler(struct bridge_context *c,GLint unit,const struc
  else{glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,&min);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&mag);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,&ws);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,&wt);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_COMPARE_MODE,&compare);}
  if(packed_depth_stencil(internal))glGetTexParameteriv(GL_TEXTURE_2D,GL_DEPTH_STENCIL_TEXTURE_MODE,&mode);
  if(internal==GL_SRGB8_ALPHA8){if(sampler)glGetSamplerParameteriv(sampler,GL_TEXTURE_SRGB_DECODE_EXT,&decode);else glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_SRGB_DECODE_EXT,&decode);}
- if(tq)*tq=(struct texture_query){.texture=texture,.sampler=sampler,.epoch=epoch,.internal=internal,.w=w,.h=h,.base=base,.min=min,.mag=mag,.ws=ws,.wt=wt,.compare=compare,.mode=mode,.decode=decode,.swizzle={swizzle[0],swizzle[1],swizzle[2],swizzle[3]}};
+ if(tq)*tq=(struct texture_query){.texture=texture,.sampler=sampler,.epoch=epoch,.tex_gen=texture_gen((GLuint)texture),.internal=internal,.w=w,.h=h,.base=base,.min=min,.mag=mag,.ws=ws,.wt=wt,.compare=compare,.mode=mode,.decode=decode,.swizzle={swizzle[0],swizzle[1],swizzle[2],swizzle[3]}};
  }
  unsigned format,channels;GLenum type;
  // Depth textures sampled as plain values (no compare, depth not stencil) read
@@ -429,7 +465,7 @@ static unsigned resident_sampler(struct bridge_context *c,GLint unit,const struc
  if(depth){
   if(mode!=GL_DEPTH_COMPONENT){report_reasonf("rs:depth-stencil-mode");goto done;}
   format=LR_GPU_RES_FORMAT_DEPTH;type=GL_FLOAT;channels=1;}
- if(w<1||h<1||w>(GLint)LR_GPU_RESIDENT_MAX_DIMENSION||h>(GLint)LR_GPU_RESIDENT_MAX_DIMENSION||base||compare!=GL_NONE||(!depth&&(!colour_format(internal,&format,&type,&channels)||integer_type(type)))){report_reasonf("rs:format-%x-%dx%d-base%d-cmp%x",internal,w,h,base,compare);goto done;}
+ if(w<1||h<1||w>(GLint)LR_GPU_RESIDENT_MAX_DIMENSION||h>(GLint)LR_GPU_RESIDENT_MAX_DIMENSION||base||compare!=GL_NONE||(!depth&&(!colour_format(internal,&format,&type,&channels)||(integer_type(type)&&(min!=GL_NEAREST||mag!=GL_NEAREST))))){report_reasonf("rs:format-%x-%dx%d-base%d-cmp%x",internal,w,h,base,compare);goto done;}
  if(swizzle[0]!=GL_RED||swizzle[1]!=GL_GREEN||swizzle[2]!=GL_BLUE||swizzle[3]!=GL_ALPHA){report_reasonf("rs:swizzle-%x",internal);goto done;}
  // Mipmap minification: Metal generates the chain from level 0 (application-supplied
  // lower levels are not uploaded; for box-filtered chains the result is the same).
@@ -441,7 +477,11 @@ static unsigned resident_sampler(struct bridge_context *c,GLint unit,const struc
  for(unsigned i=0;i<targets->count;i++)if(targets->color[i]==r){note("resident_fallback reason=feedback name=%d",texture);report_reasonf("rs:feedback");goto done;}
  if(!resident_ensure(c,r))goto done;
  struct lr_gpu_resident q={.command=LR_GPU_RES_SAMPLER,.id=r->id,.min_filter=min,.mag_filter=mag,.wrap_s=ws,.wrap_t=wt,.flags=decode==GL_SKIP_DECODE_EXT?LR_GPU_RES_FLAG_RAW:0};
- if(resident_call(c,&q,NULL,0))value=LR_GPU_RESIDENT_SAMPLER_BASE+r->id;
+ // The host's sampled copy and sampler stay valid until the Metal image or the
+ // parameters change: repeat draws of an unchanged texture skip the request.
+ unsigned key[5]={(unsigned)min,(unsigned)mag,(unsigned)ws,(unsigned)wt,q.flags};
+ if(r->sampler_valid&&r->sampler_gen==r->metal_gen&&!memcmp(r->sampler_key,key,sizeof key)){value=LR_GPU_RESIDENT_SAMPLER_BASE+r->id;goto done;}
+ if(resident_call(c,&q,NULL,0)){value=LR_GPU_RESIDENT_SAMPLER_BASE+r->id;r->sampler_valid=1;r->sampler_gen=r->metal_gen;memcpy(r->sampler_key,key,sizeof key);}
  done:glActiveTexture(prior);return value;
 }
 
@@ -481,8 +521,27 @@ static int resident_clear(struct bridge_context *c,GLbitfield mask){
 }
 
 // ---- hooks -------------------------------------------------------------------
+// A context that draws or reads/writes textures through the hooks is active;
+// compile-only contexts (shader worker threads) never become active and do not
+// make a share group cross-thread (resident_group_cross_thread).
+static LR_TLS int passive_hook;
+static void active_via_draw(void){active_via="draw";}
+static void mark_active(struct bridge_context *c){
+ long tid=current_tid();if(c->active&&c->active_tid==tid)return;
+ // Clearing or presenting its own window touches no shared object (window
+ // initialisation of contexts later handed to worker threads): not activity
+ // for sharing purposes.
+ {GLint window_fb=1;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&window_fb);if(active_via&&(strstr(active_via,"SwapBuffers")||(window_fb==0&&!strncmp(active_via,"glClear",7))))return;}
+ {GLint fb=0,program=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fb);glGetIntegerv(GL_CURRENT_PROGRAM,&program);note("context_active context_id=%llu owner=%ld via=%s framebuffer=%d program=%d",(unsigned long long)c->id,c->owner,active_via?active_via:"draw",fb,program);}
+ pthread_mutex_lock(&records);c->active=1;c->active_tid=tid;int late=0;
+ for(unsigned i=0;i<CONTEXTS;i++){struct bridge_context *o=&contexts[i];if(o!=c&&o->handle&&!o->deleted&&o->group==c->group&&o->active&&o->owner&&o->owner!=c->owner&&o->active_tid==o->owner&&o->resident)late=1;}
+ pthread_mutex_unlock(&records);
+ // Another thread's context may hold Metal-only contents published only at its
+ // next flush point from now on: visible, not hidden.
+ if(late)note("resident_late_activation context_id=%llu group=%llu",(unsigned long long)c->id,(unsigned long long)c->group);
+}
 static struct bridge_context *resident_context(void){
- if(resident_reentry||!resident_enabled())return NULL;struct bridge_context *c=current_context();
+ if(resident_reentry||!resident_enabled())return NULL;struct bridge_context *c=current_context();if(c&&!passive_hook)mark_active(c);
  // Every context tracks Mesa writes (other contexts may hold Metal copies);
  // only contexts with resident state have anything to sync.
  return c&&c->owner==current_tid()?c:NULL;
@@ -530,16 +589,54 @@ static int resident_group_shared(struct bridge_context *c){
  for(unsigned i=0;i<CONTEXTS;i++)if(&contexts[i]!=c&&contexts[i].handle&&!contexts[i].deleted&&contexts[i].group==c->group)others=1;
  pthread_mutex_unlock(&records);return others;
 }
-#define RESIDENT_FLUSH_POINT(c) do{if((c)&&resident_group_shared(c)){report_reasonf("sync:%s",__func__);resident_sync(c,0,0);}}while(0)
+// Sharing contexts on other threads cannot be read from here: for them Metal-only
+// contents are published to Mesa at flush points. Contexts of one thread pull
+// on demand instead (resident_sync).
+static int resident_group_cross_thread(struct bridge_context *c){
+ int cross=0;pthread_mutex_lock(&records);
+ for(unsigned i=0;i<CONTEXTS;i++)if(&contexts[i]!=c&&contexts[i].handle&&!contexts[i].deleted&&contexts[i].group==c->group&&contexts[i].active&&contexts[i].owner&&contexts[i].owner!=c->owner&&contexts[i].active_tid==contexts[i].owner){cross=1;static int told;if(!told++)note("resident_cross_thread context_id=%llu owner=%ld peer_id=%llu peer_owner=%ld",(unsigned long long)c->id,c->owner,(unsigned long long)contexts[i].id,contexts[i].owner);}   /* owner 0: current nowhere */
+ pthread_mutex_unlock(&records);return cross;
+}
+// Leaving a context (make-current to another): its window image is published
+// (a swap from another context must see it); shared textures stay on the GPU
+// and are pulled on demand (resident_sync), unless a sharing context is
+// current on another thread.
+static void resident_leave(struct bridge_context *c){
+ if(resident_group_shared(c)&&resident_group_cross_thread(c)){resident_sync(c,0,0);return;}
+ resident_sync(c,0,1);
+}
+// Before a context is destroyed: its Metal-only shared textures go to Mesa
+// (the share group outlives it). Needs a current context of the same group.
+static void resident_publish_before_destroy(struct bridge_context *c){
+ struct bridge_context *now=local_context;if(!c->resident||!now||now->group!=c->group)return;
+ if(now==c){resident_sync(c,0,0);return;}
+ for(unsigned i=0;i<c->resident->limit;i++){struct resident *r=&c->resident->record[i];if(r->in_use&&r->name)resident_sync(c,r->name,1);}
+}
+#define RESIDENT_FLUSH_POINT(c) do{if((c)&&resident_group_shared(c)&&resident_group_cross_thread(c)){report_reasonf("sync:%s",__func__);resident_sync(c,0,0);}}while(0)
 // Only what an operation reads or writes is brought up to date in Mesa.
 #define RESIDENT_SYNC_FB(c,binding) do{if(c){report_reasonf("sync:%s",__func__);GLenum p_=resident_errors_begin();resident_reentry++;resident_sync_framebuffer(c,binding);resident_reentry--;resident_errors_end(c,p_);}}while(0)
 #define RESIDENT_SYNC_NAME(c,name) do{if((c)&&(name)){report_reasonf("sync:%s",__func__);resident_sync(c,(GLuint)(name),1);}}while(0)
-#define HOOK_ORIGINAL(name) typeof(&name) real=original(#name);if(!real)return
+#define HOOK_ORIGINAL(name) active_via=#name;typeof(&name) real=original(#name);if(!real)return
 
 void glClear(GLbitfield mask){HOOK_ORIGINAL(glClear);struct bridge_context *c=resident_context();
  if(c){GLenum pending=resident_errors_begin();resident_reentry++;int done=resident_clear(c,mask);resident_reentry--;resident_errors_end(c,pending);if(done)return;RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);}
  real(mask);if(c)resident_mesa_wrote_framebuffer(c);}
-void glClearBufferfv(GLenum buffer,GLint index,const GLfloat *value){HOOK_ORIGINAL(glClearBufferfv);struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);real(buffer,index,value);if(c)resident_mesa_wrote_framebuffer(c);}
+// glClearBufferfv as a resident (Metal) clear: the same clear expressed through
+// glClear state -- the clear value, and a zero write mask on every other draw
+// buffer -- then restored. Anything resident_clear refuses goes to Mesa as before.
+static int resident_clear_buffer_fv(struct bridge_context *c,GLenum buffer,GLint index,const GLfloat *value){
+ if(!value||(buffer!=GL_COLOR&&buffer!=GL_DEPTH)||(buffer==GL_COLOR&&(index<0||index>=4))||(buffer==GL_DEPTH&&index!=0))return 0;
+ int done;
+ if(buffer==GL_DEPTH){GLfloat saved;glGetFloatv(GL_DEPTH_CLEAR_VALUE,&saved);glClearDepth(value[0]);done=resident_clear(c,GL_DEPTH_BUFFER_BIT);glClearDepth(saved);return done;}
+ GLfloat saved[4];GLboolean masks[4][4];glGetFloatv(GL_COLOR_CLEAR_VALUE,saved);
+ for(GLuint i=0;i<4;i++){glGetBooleani_v(GL_COLOR_WRITEMASK,i,masks[i]);if((GLint)i!=index)glColorMaski(i,GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);}
+ glClearColor(value[0],value[1],value[2],value[3]);done=resident_clear(c,GL_COLOR_BUFFER_BIT);
+ glClearColor(saved[0],saved[1],saved[2],saved[3]);for(GLuint i=0;i<4;i++)if((GLint)i!=index)glColorMaski(i,masks[i][0],masks[i][1],masks[i][2],masks[i][3]);
+ return done;
+}
+void glClearBufferfv(GLenum buffer,GLint index,const GLfloat *value){HOOK_ORIGINAL(glClearBufferfv);struct bridge_context *c=resident_context();
+ if(c){GLenum pending=resident_errors_begin();resident_reentry++;int done=resident_clear_buffer_fv(c,buffer,index,value);resident_reentry--;resident_errors_end(c,pending);if(done)return;}
+ RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);real(buffer,index,value);if(c)resident_mesa_wrote_framebuffer(c);}
 void glClearBufferiv(GLenum buffer,GLint index,const GLint *value){HOOK_ORIGINAL(glClearBufferiv);struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);real(buffer,index,value);if(c)resident_mesa_wrote_framebuffer(c);}
 void glClearBufferuiv(GLenum buffer,GLint index,const GLuint *value){HOOK_ORIGINAL(glClearBufferuiv);struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);real(buffer,index,value);if(c)resident_mesa_wrote_framebuffer(c);}
 void glClearBufferfi(GLenum buffer,GLint index,GLfloat depth,GLint stencil){HOOK_ORIGINAL(glClearBufferfi);struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_DRAW_FRAMEBUFFER_BINDING);real(buffer,index,depth,stencil);if(c)resident_mesa_wrote_framebuffer(c);}
@@ -597,22 +694,61 @@ void glBlitFramebuffer(GLint sx0,GLint sy0,GLint sx1,GLint sy1,GLint dx0,GLint d
  real(sx0,sy0,sx1,sy1,dx0,dy0,dx1,dy1,mask,filter);if(c)resident_mesa_wrote_framebuffer(c);}
 void glCopyTexSubImage2D(GLenum target,GLint level,GLint xo,GLint yo,GLint x,GLint y,GLsizei w,GLsizei h){HOOK_ORIGINAL(glCopyTexSubImage2D);struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_READ_FRAMEBUFFER_BINDING);RESIDENT_SYNC_NAME(c,bound_texture(target));real(target,level,xo,yo,x,y,w,h);if(c)resident_mesa_wrote(c,bound_texture(target));}
 void glCopyTexImage2D(GLenum target,GLint level,GLenum internal,GLint x,GLint y,GLsizei w,GLsizei h,GLint border){HOOK_ORIGINAL(glCopyTexImage2D);texture_state_changed();struct bridge_context *c=resident_context();RESIDENT_SYNC_FB(c,GL_READ_FRAMEBUFFER_BINDING);RESIDENT_SYNC_NAME(c,bound_texture(target));real(target,level,internal,x,y,w,h,border);if(c)resident_mesa_wrote(c,bound_texture(target));}
-void glCopyImageSubData(GLuint src,GLenum st,GLint sl,GLint sx,GLint sy,GLint sz,GLuint dst,GLenum dt,GLint dl,GLint dx,GLint dy,GLint dz,GLsizei w,GLsizei h,GLsizei d){HOOK_ORIGINAL(glCopyImageSubData);struct bridge_context *c=resident_context();if(st==GL_TEXTURE_2D)RESIDENT_SYNC_NAME(c,src);if(dt==GL_TEXTURE_2D)RESIDENT_SYNC_NAME(c,dst);if(st!=GL_TEXTURE_2D||dt!=GL_TEXTURE_2D)RESIDENT_SYNC_ALL(c);real(src,st,sl,sx,sy,sz,dst,dt,dl,dx,dy,dz,w,h,d);if(c)resident_mesa_wrote(c,dst);}
+// glCopyImageSubData between two resident level-0 2D images of one format: a
+// same-size nearest blit on the GPU (an exact copy), instead of reading both
+// back into Mesa. Anything else takes the Mesa path below.
+static int resident_copy_image(struct bridge_context *c,GLuint src,GLenum st,GLint sl,GLint sx,GLint sy,GLint sz,GLuint dst,GLenum dt,GLint dl,GLint dx,GLint dy,GLint dz,GLsizei w,GLsizei h,GLsizei d){
+ if(st!=GL_TEXTURE_2D||dt!=GL_TEXTURE_2D||sl||dl||sz||dz||d!=1||w<=0||h<=0||!src||!dst||src==dst){report_reasonf("ci:shape-%x-%x-l%d%d",st,dt,sl,dl);return 0;}
+ if(sx<0||sy<0||dx<0||dy<0){report_reasonf("ci:negative");return 0;}
+ struct resident_state *s=resident_state(c);if(!s)return 0;
+ // Every resident part of the source (colour; or depth and stencil of a packed
+ // depth-stencil image) is copied texel-exactly on the GPU. A destination that
+ // is not resident yet gets a record of the source's format (same GL internal
+ // format), current contents uploaded first. Otherwise: Mesa.
+ struct resident *pairs[3][2];unsigned n=0;
+ for(int part=RESIDENT_COLOR;part<=RESIDENT_STENCIL;part++){
+  struct resident *a=resident_find(s,src,(enum resident_part)part),*b=resident_find(s,dst,(enum resident_part)part);
+  if(!a){if(b){report_reasonf("ci:dst-only-part%d",part);return 0;}continue;}
+  if(!b){GLint internal=0,tw=0,th=0;if(!texture_level(dst,&internal,&tw,&th)||(GLenum)internal!=a->internal){report_reasonf("ci:dst-format-%x-%x",internal,a->internal);return 0;}
+   b=resident_record(c,dst,(enum resident_part)part,(unsigned)tw,(unsigned)th,a->format,a->internal,a->type,a->channels);if(!b){report_reasonf("ci:dst-record");return 0;}}
+  if(a->format!=b->format){report_reasonf("ci:format-%x-%x",a->format,b->format);return 0;}
+  if((unsigned)sx+(unsigned)w>a->width||(unsigned)sy+(unsigned)h>a->height||(unsigned)dx+(unsigned)w>b->width||(unsigned)dy+(unsigned)h>b->height){report_reasonf("ci:bounds");return 0;}
+  pairs[n][0]=a;pairs[n][1]=b;n++;
+ }
+ if(!n){report_reasonf("ci:not-resident");return 0;}
+ // A packed depth-stencil source with only one resident part keeps the copy on Mesa.
+ if(packed_depth_stencil((GLint)pairs[0][0]->internal)&&n!=2){report_reasonf("ci:packed-partial");return 0;}
+ for(unsigned i=0;i<n;i++)if(!resident_ensure(c,pairs[i][0])||!resident_ensure(c,pairs[i][1]))return 0;
+ for(unsigned i=0;i<n;i++){
+  struct lr_gpu_resident q={.command=LR_GPU_RES_COPY,.id=pairs[i][0]->id,.color={pairs[i][1]->id},.x=(uint32_t)sx,.y=(uint32_t)sy,.width=(uint32_t)w,.height=(uint32_t)h,.rect={dx,dy}};
+  if(!resident_call(c,&q,NULL,0)){report_reasonf("ci:copy-failed");return 0;}
+ }
+ for(unsigned i=0;i<n;i++)resident_metal_wrote(c,pairs[i][1]);
+ atomic_fetch_add(&stats_blits,1);return 1;
+}
+void glCopyImageSubData(GLuint src,GLenum st,GLint sl,GLint sx,GLint sy,GLint sz,GLuint dst,GLenum dt,GLint dl,GLint dx,GLint dy,GLint dz,GLsizei w,GLsizei h,GLsizei d){HOOK_ORIGINAL(glCopyImageSubData);struct bridge_context *c=resident_context();
+ if(c){GLenum pending=resident_errors_begin();resident_reentry++;int done=resident_copy_image(c,src,st,sl,sx,sy,sz,dst,dt,dl,dx,dy,dz,w,h,d);resident_reentry--;resident_errors_end(c,pending);if(done)return;}
+ if(st==GL_TEXTURE_2D)RESIDENT_SYNC_NAME(c,src);if(dt==GL_TEXTURE_2D)RESIDENT_SYNC_NAME(c,dst);if(st!=GL_TEXTURE_2D||dt!=GL_TEXTURE_2D)RESIDENT_SYNC_ALL(c);real(src,st,sl,sx,sy,sz,dst,dt,dl,dx,dy,dz,w,h,d);if(c)resident_mesa_wrote(c,dst);}
 void glTexSubImage2D(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void *pixels){HOOK_ORIGINAL(glTexSubImage2D);struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;if(c&&t)resident_sync(c,t,1);real(target,level,x,y,w,h,format,type,pixels);if(c&&t)resident_mesa_wrote(c,t);}
-void glTexImage2D(GLenum target,GLint level,GLint internal,GLsizei w,GLsizei h,GLint border,GLenum format,GLenum type,const void *pixels){HOOK_ORIGINAL(glTexImage2D);texture_state_changed();struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;if(c&&t)resident_sync(c,t,1);real(target,level,internal,w,h,border,format,type,pixels);if(c&&t)resident_mesa_wrote(c,t);}
-void glTexStorage2D(GLenum target,GLsizei levels,GLenum internal,GLsizei w,GLsizei h){HOOK_ORIGINAL(glTexStorage2D);texture_state_changed();struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;real(target,levels,internal,w,h);if(c&&t)resident_mesa_wrote(c,t);}
-void glTextureSubImage2D(GLuint texture,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void *pixels){HOOK_ORIGINAL(glTextureSubImage2D);struct bridge_context *c=resident_context();if(c)resident_sync(c,texture,1);real(texture,level,x,y,w,h,format,type,pixels);if(c)resident_mesa_wrote(c,texture);}
+void glTexImage2D(GLenum target,GLint level,GLint internal,GLsizei w,GLsizei h,GLint border,GLenum format,GLenum type,const void *pixels){HOOK_ORIGINAL(glTexImage2D);texture_target_changed(target);struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;
+ // Level 0 is replaced entirely: its old contents need not reach Mesa first.
+ // No data (and no unpack buffer): the new contents are undefined.
+ GLint unpack=0;if(c&&t&&level==0&&!pixels)glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpack);
+ if(c&&t&&level!=0)resident_sync(c,t,1);real(target,level,internal,w,h,border,format,type,pixels);
+ if(c&&t){if(level==0&&!pixels&&!unpack)resident_mesa_undefined(c,t);else resident_mesa_wrote(c,t);}}
+void glTexStorage2D(GLenum target,GLsizei levels,GLenum internal,GLsizei w,GLsizei h){HOOK_ORIGINAL(glTexStorage2D);texture_target_changed(target);struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;real(target,levels,internal,w,h);if(c&&t)resident_mesa_undefined(c,t);}   /* storage without data: undefined contents */
+void glTextureSubImage2D(GLuint texture,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void *pixels){HOOK_ORIGINAL(glTextureSubImage2D);struct bridge_context *c=resident_context();report_reasonf("tsi:%x-%x-l%d-%dx%d%s",format,type,level,w,h,pixels?"":"-null");if(c)resident_sync(c,texture,1);real(texture,level,x,y,w,h,format,type,pixels);if(c)resident_mesa_wrote(c,texture);}
 void glGenerateMipmap(GLenum target){HOOK_ORIGINAL(glGenerateMipmap);texture_state_changed();struct bridge_context *c=resident_context();GLuint t=c?bound_texture(target):0;if(c&&t)resident_sync(c,t,1);real(target);if(c&&t)resident_mesa_wrote(c,t);}
 void glGenerateTextureMipmap(GLuint texture){HOOK_ORIGINAL(glGenerateTextureMipmap);texture_state_changed();struct bridge_context *c=resident_context();if(c)resident_sync(c,texture,1);real(texture);if(c)resident_mesa_wrote(c,texture);}
 void glClearTexImage(GLuint texture,GLint level,GLenum format,GLenum type,const void *data){HOOK_ORIGINAL(glClearTexImage);struct bridge_context *c=resident_context();if(c)resident_sync(c,texture,1);real(texture,level,format,type,data);if(c)resident_mesa_wrote(c,texture);}
 void glClearTexSubImage(GLuint texture,GLint level,GLint x,GLint y,GLint z,GLsizei w,GLsizei h,GLsizei d,GLenum format,GLenum type,const void *data){HOOK_ORIGINAL(glClearTexSubImage);struct bridge_context *c=resident_context();if(c)resident_sync(c,texture,1);real(texture,level,x,y,z,w,h,d,format,type,data);if(c)resident_mesa_wrote(c,texture);}
-void glDeleteTextures(GLsizei n,const GLuint *textures){HOOK_ORIGINAL(glDeleteTextures);texture_state_changed();struct bridge_context *c=resident_context();
+void glDeleteTextures(GLsizei n,const GLuint *textures){HOOK_ORIGINAL(glDeleteTextures);if(textures&&n>0)for(GLsizei i=0;i<n;i++)texture_named_changed(textures[i]);else texture_state_changed();struct bridge_context *c=resident_context();
  if(c&&c->resident&&n>0&&textures){resident_unbind(c);for(GLsizei i=0;i<n;i++){for(unsigned j=0;j<c->resident->limit;j++){struct resident *r=&c->resident->record[j];if(r->in_use&&r->name==textures[i])resident_drop(c,r);}
   pthread_mutex_lock(&generation_lock);generation_remove(c->group,textures[i]);pthread_mutex_unlock(&generation_lock);}}
  real(n,textures);}
-void glFlush(void){HOOK_ORIGINAL(glFlush);struct bridge_context *c=resident_context();RESIDENT_FLUSH_POINT(c);real();}
-void glFinish(void){HOOK_ORIGINAL(glFinish);struct bridge_context *c=resident_context();RESIDENT_FLUSH_POINT(c);real();}
-GLsync glFenceSync(GLenum condition,GLbitfield flags){typeof(&glFenceSync) real=original("glFenceSync");if(!real)return 0;struct bridge_context *c=resident_context();RESIDENT_FLUSH_POINT(c);return real(condition,flags);}
+void glFlush(void){HOOK_ORIGINAL(glFlush);passive_hook=1;struct bridge_context *c=resident_context();passive_hook=0;RESIDENT_FLUSH_POINT(c);real();}
+void glFinish(void){HOOK_ORIGINAL(glFinish);passive_hook=1;struct bridge_context *c=resident_context();passive_hook=0;RESIDENT_FLUSH_POINT(c);real();}
+GLsync glFenceSync(GLenum condition,GLbitfield flags){typeof(&glFenceSync) real=original("glFenceSync");if(!real)return 0;passive_hook=1;struct bridge_context *c=resident_context();passive_hook=0;RESIDENT_FLUSH_POINT(c);return real(condition,flags);}
 static void resident_report(struct bridge_context *c);
 // Adaptive retirement: every 30 frames compare draws that fell back to Mesa
 // with draws Metal executed, and window write-backs with frames. Sustained
@@ -640,7 +776,7 @@ static void bridge_consider_retiring(struct bridge_context *c){
  }
 }
 // Before a window presentation (GLX or EGL): Metal-resident images of the presented framebuffer return to Mesa.
-static void before_present(void){window_size_changed();atomic_fetch_add(&stats_frames,1);if(!resident_reentry)stats_write(0);struct bridge_context *c=resident_context();if(c){if(resident_group_shared(c))RESIDENT_SYNC_ALL(c);else{report_reasonf("sync:swap-window");resident_sync(c,0,1);}}   /* presented image only; other images stay on the GPU */
+static void before_present(void){window_size_changed();atomic_fetch_add(&stats_frames,1);if(!resident_reentry)stats_write(0);struct bridge_context *c=resident_context();if(c){if(resident_group_shared(c)&&resident_group_cross_thread(c))RESIDENT_SYNC_ALL(c);else{report_reasonf("sync:swap-window");resident_sync(c,0,1);}}   /* presented image only; other images stay on the GPU */
  if(c&&c->resident){static LR_TLS unsigned swaps;if(++swaps%64==0)resident_report(c);GLenum pending=resident_errors_begin();resident_reentry++;bridge_consider_retiring(c);resident_reentry--;resident_errors_end(c,pending);}
 }
 void glXSwapBuffers(Display *d,GLXDrawable drawable){HOOK_ORIGINAL(glXSwapBuffers);before_present();real(d,drawable);}
@@ -650,16 +786,18 @@ EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay d,EGLSurface s,const EGLint *r
 EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay d,EGLSurface s,const EGLint *rects,EGLint n){HOOK_ORIGINAL(eglSwapBuffersWithDamageEXT) EGL_FALSE;before_present();return real(d,s,rects,n);}
 // Texture/sampler parameter writers (texture_epoch). Pass-through plus an epoch bump.
 #define EPOCH_HOOK(name,params,args) void name params{HOOK_ORIGINAL(name);texture_state_changed();real args;}
-EPOCH_HOOK(glTexParameteri,(GLenum t,GLenum p,GLint v),(t,p,v))
-EPOCH_HOOK(glTexParameterf,(GLenum t,GLenum p,GLfloat v),(t,p,v))
-EPOCH_HOOK(glTexParameteriv,(GLenum t,GLenum p,const GLint *v),(t,p,v))
-EPOCH_HOOK(glTexParameterfv,(GLenum t,GLenum p,const GLfloat *v),(t,p,v))
-EPOCH_HOOK(glTexParameterIiv,(GLenum t,GLenum p,const GLint *v),(t,p,v))
-EPOCH_HOOK(glTexParameterIuiv,(GLenum t,GLenum p,const GLuint *v),(t,p,v))
-EPOCH_HOOK(glTextureParameteri,(GLuint t,GLenum p,GLint v),(t,p,v))
-EPOCH_HOOK(glTextureParameterf,(GLuint t,GLenum p,GLfloat v),(t,p,v))
-EPOCH_HOOK(glTextureParameteriv,(GLuint t,GLenum p,const GLint *v),(t,p,v))
-EPOCH_HOOK(glTextureParameterfv,(GLuint t,GLenum p,const GLfloat *v),(t,p,v))
+#define TEXTARGET_HOOK(name,params,args) void name params{HOOK_ORIGINAL(name);texture_target_changed(t);real args;}   /* first parameter t: the target */
+#define TEXNAME_HOOK(name,params,args) void name params{HOOK_ORIGINAL(name);texture_named_changed(t);real args;}     /* first parameter t: the texture */
+TEXTARGET_HOOK(glTexParameteri,(GLenum t,GLenum p,GLint v),(t,p,v))
+TEXTARGET_HOOK(glTexParameterf,(GLenum t,GLenum p,GLfloat v),(t,p,v))
+TEXTARGET_HOOK(glTexParameteriv,(GLenum t,GLenum p,const GLint *v),(t,p,v))
+TEXTARGET_HOOK(glTexParameterfv,(GLenum t,GLenum p,const GLfloat *v),(t,p,v))
+TEXTARGET_HOOK(glTexParameterIiv,(GLenum t,GLenum p,const GLint *v),(t,p,v))
+TEXTARGET_HOOK(glTexParameterIuiv,(GLenum t,GLenum p,const GLuint *v),(t,p,v))
+TEXNAME_HOOK(glTextureParameteri,(GLuint t,GLenum p,GLint v),(t,p,v))
+TEXNAME_HOOK(glTextureParameterf,(GLuint t,GLenum p,GLfloat v),(t,p,v))
+TEXNAME_HOOK(glTextureParameteriv,(GLuint t,GLenum p,const GLint *v),(t,p,v))
+TEXNAME_HOOK(glTextureParameterfv,(GLuint t,GLenum p,const GLfloat *v),(t,p,v))
 EPOCH_HOOK(glSamplerParameteri,(GLuint s,GLenum p,GLint v),(s,p,v))
 EPOCH_HOOK(glSamplerParameterf,(GLuint s,GLenum p,GLfloat v),(s,p,v))
 EPOCH_HOOK(glSamplerParameteriv,(GLuint s,GLenum p,const GLint *v),(s,p,v))
@@ -669,7 +807,7 @@ EPOCH_HOOK(glSamplerParameterIuiv,(GLuint s,GLenum p,const GLuint *v),(s,p,v))
 EPOCH_HOOK(glDeleteSamplers,(GLsizei n,const GLuint *s),(n,s))
 EPOCH_HOOK(glCompressedTexImage2D,(GLenum t,GLint l,GLenum f,GLsizei w,GLsizei h,GLint b,GLsizei n,const void *d),(t,l,f,w,h,b,n,d))
 EPOCH_HOOK(glTexStorage3D,(GLenum t,GLsizei l,GLenum f,GLsizei w,GLsizei h,GLsizei d),(t,l,f,w,h,d))
-EPOCH_HOOK(glTextureStorage2D,(GLuint t,GLsizei l,GLenum f,GLsizei w,GLsizei h),(t,l,f,w,h))
+TEXNAME_HOOK(glTextureStorage2D,(GLuint t,GLsizei l,GLenum f,GLsizei w,GLsizei h),(t,l,f,w,h))
 EPOCH_HOOK(glTextureView,(GLuint t,GLenum target,GLuint o,GLenum f,GLuint ml,GLuint nl,GLuint mi,GLuint ni),(t,target,o,f,ml,nl,mi,ni))
 EPOCH_HOOK(glPopAttrib,(void),())
 EPOCH_HOOK(glCallList,(GLuint l),(l))
@@ -775,17 +913,21 @@ static pthread_mutex_t sampler_cache_lock=PTHREAD_MUTEX_INITIALIZER;
 static int sampler_2d_type(GLenum type){return type==GL_SAMPLER_2D||type==GL_SAMPLER_2D_SHADOW||type==GL_INT_SAMPLER_2D||type==GL_UNSIGNED_INT_SAMPLER_2D;}
 static int program_samplers(struct bridge_context *c,GLuint program,struct sampler_cache *out){
  uint64_t generation=0;pthread_mutex_lock(&records);for(unsigned i=0;i<CAPTURES;i++)if(captures[i].group==c->group&&captures[i].name==program){generation=captures[i].generation;break;}pthread_mutex_unlock(&records);
- if(!generation)return 0;
+ // Programs the bridge did not capture (geometry/tessellation stages, very long
+ // sources) still answer GL introspection: query them uncached instead of
+ // syncing every resident target around each of their Mesa draws.
+ int cache=generation!=0;
+ if(cache){
  pthread_mutex_lock(&sampler_cache_lock);
  for(unsigned i=0;i<SAMPLER_CACHE;i++)if(sampler_cache[i].group==c->group&&sampler_cache[i].program==program&&sampler_cache[i].generation==generation){*out=sampler_cache[i];pthread_mutex_unlock(&sampler_cache_lock);return 1;}
- pthread_mutex_unlock(&sampler_cache_lock);
+ pthread_mutex_unlock(&sampler_cache_lock);}
  struct sampler_cache e={.group=c->group,.program=program,.generation=generation};GLint count=0;glGetProgramiv(program,GL_ACTIVE_UNIFORMS,&count);
  for(GLint u=0;u<count;u++){char name[256];GLint size=0;GLenum type=0;glGetActiveUniform(program,u,sizeof name,NULL,&size,&type,name);
   if(type>=GL_IMAGE_1D&&type<=GL_UNSIGNED_INT_IMAGE_2D_MULTISAMPLE_ARRAY)e.images=1;
   if(!sampler_2d_type(type))continue;char *bracket=strchr(name,'[');if(bracket)*bracket=0;
   for(GLint k=0;k<size;k++){char element[300];if(size>1)snprintf(element,sizeof element,"%s[%d]",name,k);else snprintf(element,sizeof element,"%s",name);
    GLint location=glGetUniformLocation(program,element);if(location<0)continue;if(e.count>=24)return 0;e.location[e.count++]=location;}}
- pthread_mutex_lock(&sampler_cache_lock);sampler_cache[sampler_cache_next++%SAMPLER_CACHE]=e;pthread_mutex_unlock(&sampler_cache_lock);
+ if(cache){pthread_mutex_lock(&sampler_cache_lock);sampler_cache[sampler_cache_next++%SAMPLER_CACHE]=e;pthread_mutex_unlock(&sampler_cache_lock);}
  *out=e;return 1;
 }
 // Before a Mesa draw: its draw-framebuffer attachments and sampled 2D textures.
@@ -812,6 +954,7 @@ static void resident_sync_for_mesa_draw(struct bridge_context *c){
 }
 static int draws_to_fbo(struct bridge_context *c){(void)c;GLint fb=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fb);return fb!=0;}
 static void resident_around_mesa_draw(int after,GLenum mode){
+ if(gs_unsynced_pass())return;   /* geometry capture pass: no framebuffer access */
  if(!resident_enabled())return;struct bridge_context *c=current_context();
  if(!c||c->owner!=current_tid())return;
  static LR_TLS uint64_t started;

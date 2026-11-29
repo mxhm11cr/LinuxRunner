@@ -594,24 +594,31 @@ static int netlink_snapshot_one(const void *request, size_t size, uint32_t port,
     uint8_t family = req.len > sizeof(req) ? ((const uint8_t *) request)[sizeof(req)] : 0;
     // Link dumps are family-independent (iproute2 asks with AF_PACKET).
     if (req.type == RTM_GETLINK_ || family == 17) family = 0;
-    error = _EAFNOSUPPORT;
-    if (family != 0 && family != 2 && family != 10) goto fail;
+    // A family with no handler of its own is answered as PF_UNSPEC (every
+    // family), as Linux's rtnetlink_rcv_msg falls back to the PF_UNSPEC
+    // dump (Pi-hole's FTL asks for routes with rtgen_family 1).
+    if (family != 0 && family != 2 && family != 10) family = 0;
     struct builder b = {response, 0, capacity, 0, req.seq, port, 0, false};
+    // A failure inside a dump ends it with NLMSG_DONE carrying the negative
+    // errno, after whatever was already produced, as Linux's netlink_dump()
+    // reports a dump callback's error; NLMSG_ERROR stays for requests refused
+    // before any dump starts. (dnsmasq/Pi-hole read neighbour dumps to DONE.)
+    int32_t dump_status = 0;
     if (req.type == RTM_GETNEIGH_) {
         // IPv4 only; an IPv6-only request gets an explicit error, not an empty table.
         if (family == 10) { error = _EOPNOTSUPP; goto fail; }
         int err = neigh_dump(&b);
-        if (err < 0) { error = err; goto fail; }
+        if (err < 0 && !b.error) dump_status = err;
     } else if (req.type == RTM_GETROUTE_) {
-        for (int i = 0; i < 2 && !b.error; i++) {
+        for (int i = 0; i < 2 && !b.error && !dump_status; i++) {
             int host = i == 0 ? AF_INET : AF_INET6;
             if (family && family != (host == AF_INET ? 2 : 10)) continue;
             int err = lr_route_snapshot(host, route_message, &b);
-            if (err < 0 && !b.error) { error = err; goto fail; }
+            if (err < 0 && !b.error) dump_status = err;
         }
     } else {
         struct ifaddrs *all;
-        if (getifaddrs(&all) < 0) { error = errno_map(); goto fail; }
+        if (getifaddrs(&all) < 0) { dump_status = errno_map(); goto done; }
         int ctl = req.type == RTM_GETLINK_ ? socket(AF_INET, SOCK_DGRAM, 0) : -1;
         for (struct ifaddrs *ifa = all; ifa && !b.error; ifa = ifa->ifa_next) {
             if (!ifa->ifa_name) continue;
@@ -627,9 +634,9 @@ static int netlink_snapshot_one(const void *request, size_t size, uint32_t port,
         if (ctl >= 0) close(ctl);
         freeifaddrs(all);
     }
+done:
     begin(&b, NL_DONE);
-    int32_t status = 0;
-    append(&b, &status, sizeof(status));
+    append(&b, &dump_status, sizeof(dump_status));
     end(&b);
     if (b.error) { error = b.error; goto fail; }
     return b.used;

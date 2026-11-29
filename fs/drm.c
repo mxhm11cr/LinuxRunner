@@ -74,8 +74,27 @@
 #define VIRTGPU_TRANSFER_TO_HOST_ 0xc02c6447U
 #define VIRTGPU_WAIT_ 0xc0086448U
 #define VIRTGPU_GET_CAPS_ 0xc0186449U
+#define VIRTGPU_RESOURCE_CREATE_BLOB_ 0xc030644aU
+#define VIRTGPU_CONTEXT_INIT_ 0xc010644bU
+#define VIRTGPU_RESOURCE_CREATE_BLOB_HINTS_ 0xc038644aU   // Linux 6.19+: trailing blob_hints, pad2
+#define VIRTGPU_BLOB_HINT_DEFER_MAPPING 1
 #define VIRTGPU_PARAM_3D_FEATURES 1
 #define VIRTGPU_PARAM_CAPSET_QUERY_FIX 2
+#define VIRTGPU_PARAM_RESOURCE_BLOB 3
+#define VIRTGPU_PARAM_HOST_VISIBLE 4
+#define VIRTGPU_PARAM_CROSS_DEVICE 5
+#define VIRTGPU_PARAM_CONTEXT_INIT 6
+#define VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS 7
+#define VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME 8
+#define VIRTGPU_PARAM_BLOB_ALIGNMENT 9   // shared with the downstream GUEST_VRAM
+#define VIRTGPU_CONTEXT_PARAM_CAPSET_ID 1
+#define VIRTGPU_CONTEXT_PARAM_NUM_RINGS 2
+#define VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK 3
+#define VIRTGPU_BLOB_MEM_HOST3D 2
+#define VIRTGPU_BLOB_FLAG_USE_MAPPABLE 1
+#define VIRTGPU_BLOB_FLAG_USE_SHAREABLE 2
+#define VIRTGPU_EXECBUF_RING_IDX 0x04
+#define VIRTGPU_EXECBUF_FENCE_FD_OUT 0x02
 #define VIRTGPU_COMMAND_LIMIT (16U << 20)
 
 #define CAP_DUMB_BUFFER 1
@@ -86,6 +105,12 @@
 #define CAP_CURSOR_WIDTH 8
 #define CAP_CURSOR_HEIGHT 9
 #define CAP_CRTC_IN_VBLANK_EVENT 0x12
+#define CAP_ASYNC_PAGE_FLIP 0x7
+#define CAP_ADDFB2_MODIFIERS 0x10
+#define CAP_PAGE_FLIP_TARGET 0x11
+#define CAP_SYNCOBJ 0x13
+#define CAP_SYNCOBJ_TIMELINE 0x14
+#define CAP_ATOMIC_ASYNC_PAGE_FLIP 0x15
 #define CLIENT_CAP_STEREO_3D 1
 #define CLIENT_CAP_UNIVERSAL_PLANES 2
 #define CLIENT_CAP_ASPECT_RATIO 4
@@ -98,6 +123,10 @@
 #define MAX_SUBMIT_HANDLES 4096
 #define BUFFER_LIMIT (64ULL << 20)
 #define TOTAL_BUDGET (512ULL << 20)
+// Venus blobs: Vulkan device memory the renderer allocates as host shared
+// memory (drivers suballocate from large blocks); not part of the guest
+// display buffer budget above.
+#define BLOB_LIMIT (1ULL << 30)
 
 struct version { int32_t major, minor, patch, pad; uint64_t name_len, name, date_len, date, desc_len, desc; };
 struct get_cap { uint64_t capability, value; };
@@ -155,6 +184,9 @@ struct drm_file {
     bool virgl;            // virtio-gpu render node: one host virgl context per open file
     bool ctx_created;
     uint32_t ctx_id;
+    // CONTEXT_INIT: the context's capability set (0: implicit virgl context)
+    // and its rings (Venus); a file's context is initialised at most once.
+    uint32_t capset, num_rings;
     struct buffer **handles;   // handle n is handles[n - 1]; grows up to MAX_HANDLES
     uint32_t handle_capacity, handle_hint;   // hint: no free slot below it
     union display_event events[EVENT_QUEUE];
@@ -194,7 +226,7 @@ static void buffer_put(struct buffer *b) {
         if (b->host_map) munmap(b->host_map, b->size);
     }
     if (b->dumb) atomic_fetch_sub(&allocated, b->size);
-    fd_close(b->source);
+    if (b->source) fd_close(b->source);   // blobs that are not mappable have none
     free(b);
 }
 
@@ -1057,6 +1089,9 @@ static ssize_t drm_ioctl_size(int command) {
         case VIRTGPU_TRANSFER_FROM_HOST_: case VIRTGPU_TRANSFER_TO_HOST_: return 44;
         case VIRTGPU_WAIT_: return 8;
         case VIRTGPU_GET_CAPS_: return 24;
+        case VIRTGPU_RESOURCE_CREATE_BLOB_: return 48;
+        case VIRTGPU_RESOURCE_CREATE_BLOB_HINTS_: return 56;
+        case VIRTGPU_CONTEXT_INIT_: return 16;
         case DRM_GET_MAGIC_: case DRM_AUTH_MAGIC_: return 4;
         case DRM_GEM_CLOSE_: return sizeof(struct gem_close);
         case DRM_GET_CAP_: case DRM_SET_CLIENT_CAP_: return sizeof(struct get_cap);
@@ -1089,6 +1124,7 @@ static ssize_t drm_ioctl_size(int command) {
         case DRM_MODE_CREATE_LEASE_: return 24;
         case DRM_MODE_CLOSEFB_: return 8;
     }
+    if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "DRM: ioctl %#x unknown\n", (uint32_t) command);
     return -1;
 }
 
@@ -1131,7 +1167,8 @@ _Static_assert(sizeof(struct virtgpu_resource_create) == 56 && sizeof(struct vir
 
 static void virgl_context(struct drm_file *f) {
     if (f->ctx_created) return;
-    f->ctx_created = virgl->context_create(f->ctx_id, "linuxrunner") == 0;
+    f->ctx_created = (f->capset ? virgl->context_create_capset(f->ctx_id, f->capset, "linuxrunner")
+                                : virgl->context_create(f->ctx_id, "linuxrunner")) == 0;
 }
 // The handle's resource, attached to this file's context (as the kernel does when a GEM object is opened).
 static uint32_t virgl_resource(struct drm_file *f, uint32_t handle) {
@@ -1178,8 +1215,114 @@ static int virgl_resource_create(struct drm_file *f, struct virtgpu_resource_cre
     return 0;
 }
 
+struct virtgpu_context_init { uint32_t num_params, pad; uint64_t params; };
+struct virtgpu_context_param { uint64_t param, value; };
+struct virtgpu_resource_create_blob {
+    uint32_t blob_mem, blob_flags, bo_handle, res_handle;
+    uint64_t size;
+    uint32_t pad, cmd_size;
+    uint64_t cmd, blob_id;
+};
+_Static_assert(sizeof(struct virtgpu_context_init) == 16 && sizeof(struct virtgpu_resource_create_blob) == 48, "virtgpu_drm.h layouts");
+
+// CONTEXT_INIT: a context for one capability set (Venus), before first use.
+static int virgl_context_init(struct drm_file *f, struct virtgpu_context_init *c) {
+    if (!virgl->capsets) return _EINVAL;
+    if (c->num_params > 8) return _EINVAL;
+    uint32_t capset = 0, rings = 0;
+    for (uint32_t i = 0; i < c->num_params; i++) {
+        struct virtgpu_context_param p;
+        if (user_read((addr_t) (c->params + i * sizeof p), &p, sizeof p)) return _EFAULT;
+        switch (p.param) {
+            case VIRTGPU_CONTEXT_PARAM_CAPSET_ID: capset = (uint32_t) p.value; break;
+            case VIRTGPU_CONTEXT_PARAM_NUM_RINGS: rings = (uint32_t) p.value; break;
+            case VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK: break;   // completion is synchronous here
+            default:
+                if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRTGPU: context param %llu unsupported\n", (unsigned long long) p.param);
+                return _EINVAL;
+        }
+    }
+    if (!capset || capset >= 32 || !(virgl->capsets & 1u << capset) || rings > 64) return _EINVAL;
+    lock(&f->lock);
+    int err = f->ctx_created || f->capset ? _EEXIST : 0;
+    if (!err) { f->capset = capset; f->num_rings = rings; }
+    unlock(&f->lock);
+    if (err) return err;
+    virgl_context(f);
+    return f->ctx_created ? 0 : _EINVAL;
+}
+
+// A host file descriptor (shared memory from the renderer) as a mappable source.
+static struct fd *host_memory_fd(int host_fd) {
+    struct fd *fd = adhoc_fd_create(&realfs_fdops);
+    if (!fd) { close(host_fd); return NULL; }
+    fd->real_fd = host_fd;
+    return fd;
+}
+
+// RESOURCE_CREATE_BLOB: host-allocated blobs (HOST3D). Mappable ones are host
+// shared memory that the guest maps through this node, like other buffers.
+static int virgl_resource_create_blob(struct drm_file *f, struct virtgpu_resource_create_blob *c) {
+    if (getenv("LR_VIRGL_TRACE"))
+        fprintf(stderr, "VIRTGPU: create_blob mem %u flags %#x size %llu cmd %u id %llu\n", c->blob_mem, c->blob_flags,
+            (unsigned long long) c->size, c->cmd_size, (unsigned long long) c->blob_id);
+    if (!virgl->capsets || !f->capset) return _EINVAL;
+    if (c->blob_mem != VIRTGPU_BLOB_MEM_HOST3D) return _EINVAL;   // guest/VRAM blobs: not offered
+    if (c->blob_flags & ~(uint32_t) (VIRTGPU_BLOB_FLAG_USE_MAPPABLE | VIRTGPU_BLOB_FLAG_USE_SHAREABLE)) return _EINVAL;
+    if (!c->size || c->size > BLOB_LIMIT || c->cmd_size % 4 || c->cmd_size > VIRTGPU_COMMAND_LIMIT) return _EINVAL;
+    uint64_t size = (c->size + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
+    void *commands = NULL;
+    if (c->cmd_size) {
+        if (!(commands = malloc(c->cmd_size))) return _ENOMEM;
+        if (user_read((addr_t) c->cmd, commands, c->cmd_size)) { free(commands); return _EFAULT; }
+    }
+    virgl_context(f);
+    uint32_t handle = atomic_fetch_add(&next_virgl_res, 1);
+    int host_fd = -1;
+    int result = f->ctx_created ? virgl->resource_create_blob(f->ctx_id, handle, c->blob_mem, c->blob_flags, c->blob_id,
+                                                              size, commands, c->cmd_size / 4, &host_fd) : -1;
+    free(commands);
+    if (result) return _EINVAL;
+    struct fd *source = NULL;
+    if (host_fd >= 0 && !(source = host_memory_fd(host_fd))) { virgl->resource_unref(handle); return _ENOMEM; }
+    struct buffer *b = calloc(1, sizeof *b);
+    if (!b) { if (source) fd_close(source); virgl->resource_unref(handle); return _ENOMEM; }
+    *b = (struct buffer) {.source = source, .size = size, .res_id = handle,
+        .map_offset = atomic_fetch_add(&next_map, 1) << 32};
+    atomic_init(&b->refs, 1);
+    lock(&virgl_lock); b->next_virgl = virgl_buffers; virgl_buffers = b; unlock(&virgl_lock);
+    lock(&f->lock);
+    int error = install_handle(f, b, &c->bo_handle);
+    unlock(&f->lock);
+    if (error) { buffer_put(b); return error; }
+    c->res_handle = handle;
+    return 0;
+}
+
+// A fence fd that is already signalled: readable (POLLIN) for good. Only
+// handed out after the host finished the work it stands for.
+static int signalled_fence_fd(void) {
+    int pipefd[2];
+    if (pipe(pipefd)) return _ENOMEM;
+    char one = 1;
+    ssize_t written = write(pipefd[1], &one, 1);
+    close(pipefd[1]);
+    if (written != 1) { close(pipefd[0]); return _EIO; }
+    struct fd *fd = host_memory_fd(pipefd[0]);
+    if (!fd) return _ENOMEM;
+    fd->flags = O_RDONLY_;
+    return f_install(fd, O_CLOEXEC_);
+}
+
 static int virgl_execbuffer(struct drm_file *f, struct virtgpu_execbuffer *e, bool v1) {
-    if (e->flags || (!v1 && (e->num_in_syncobjs || e->num_out_syncobjs))) {   // no fences: version 0.0
+    // Syncobjs are not offered (DRM_CAP_SYNCOBJ 0). RING_IDX only selects a
+    // Venus ring, whose commands this host runs in order. FENCE_FD_OUT (Venus
+    // without syncobjs) waits for a host context fence on that ring and returns
+    // a signalled fd; input fences are refused.
+    bool ring = !v1 && f->capset && e->ring_idx < f->num_rings;
+    uint32_t accepted = ring ? VIRTGPU_EXECBUF_RING_IDX : 0;
+    if (!v1 && f->capset && virgl->context_fence_wait) accepted |= VIRTGPU_EXECBUF_FENCE_FD_OUT;
+    if ((e->flags & ~accepted) || (!v1 && (e->num_in_syncobjs || e->num_out_syncobjs))) {
         fprintf(stderr, "VIRTGPU: execbuffer refused: flags %#x syncobjs in %u out %u\n", e->flags, v1 ? 0 : e->num_in_syncobjs, v1 ? 0 : e->num_out_syncobjs);
         return _EINVAL;
     }
@@ -1197,7 +1340,14 @@ static int virgl_execbuffer(struct drm_file *f, struct virtgpu_execbuffer *e, bo
     int err = e->size ? virgl->submit(f->ctx_id, commands, e->size / 4) : 0;
     if (err) fprintf(stderr, "VIRTGPU: command stream rejected by the renderer (%d), ctx %u, %u dwords\n", err, f->ctx_id, e->size / 4);
     free(commands);
-    return err ? _EINVAL : 0;
+    if (err) return _EINVAL;
+    if (e->flags & VIRTGPU_EXECBUF_FENCE_FD_OUT) {
+        if (virgl->context_fence_wait(f->ctx_id, (e->flags & VIRTGPU_EXECBUF_RING_IDX) ? e->ring_idx : 0)) return _EIO;
+        int fd = signalled_fence_fd();
+        if (fd < 0) return fd;
+        e->fence_fd = fd;
+    }
+    return 0;
 }
 
 static int virgl_transfer(struct drm_file *f, struct virtgpu_transfer *t, int to_host) {
@@ -1221,8 +1371,16 @@ static int virgl_ioctl(struct drm_file *f, uint32_t command, void *arg) {
         case VIRTGPU_GETPARAM_: {
             struct virtgpu_getparam *g = arg;
             uint64_t value;
+            bool venus = virgl->capsets != 0;
             if (g->param == VIRTGPU_PARAM_3D_FEATURES || g->param == VIRTGPU_PARAM_CAPSET_QUERY_FIX) value = 1;
-            else return _EINVAL;   // blob resources, context init, host-visible memory: not offered
+            // Blob resources, context init and host-visible (shared host memory)
+            // blobs exist only with a Venus-capable renderer.
+            else if (venus && (g->param == VIRTGPU_PARAM_RESOURCE_BLOB || g->param == VIRTGPU_PARAM_HOST_VISIBLE ||
+                               g->param == VIRTGPU_PARAM_CONTEXT_INIT)) value = 1;
+            else if (venus && g->param == VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS) value = virgl->capsets;
+            else if (venus && g->param == VIRTGPU_PARAM_BLOB_ALIGNMENT) value = (uint64_t) sysconf(_SC_PAGESIZE);
+            else if (venus && g->param == VIRTGPU_PARAM_CROSS_DEVICE) value = 0;
+            else { if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRTGPU: getparam %llu unsupported\n", (unsigned long long) g->param); return _EINVAL; }
             return user_write((addr_t) g->value, &value, sizeof value) ? _EFAULT : 0;
         }
         case VIRTGPU_GET_CAPS_: {
@@ -1237,6 +1395,15 @@ static int virgl_ioctl(struct drm_file *f, uint32_t command, void *arg) {
             return err;
         }
         case VIRTGPU_RESOURCE_CREATE_: return virgl_resource_create(f, arg);
+        case VIRTGPU_CONTEXT_INIT_: return virgl_context_init(f, arg);
+        case VIRTGPU_RESOURCE_CREATE_BLOB_: return virgl_resource_create_blob(f, arg);
+        // The hint only lets the kernel map lazily; a mapping made at creation
+        // satisfies it, so it is accepted and unknown hints are refused.
+        case VIRTGPU_RESOURCE_CREATE_BLOB_HINTS_: {
+            const uint32_t *tail = (const uint32_t *) ((const char *) arg + sizeof(struct virtgpu_resource_create_blob));
+            if ((tail[0] & ~(uint32_t) VIRTGPU_BLOB_HINT_DEFER_MAPPING) || tail[1]) return _EINVAL;
+            return virgl_resource_create_blob(f, arg);
+        }
         case VIRTGPU_RESOURCE_INFO_: {
             struct virtgpu_resource_info *i = arg;
             lock(&f->lock);
@@ -1264,6 +1431,7 @@ static int virgl_ioctl(struct drm_file *f, uint32_t command, void *arg) {
             return known ? 0 : _ENOENT;   // synchronous backend: never busy
         }
     }
+    if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRTGPU: ioctl %#x unsupported\n", command);
     return _ENOTTY;
 }
 
@@ -1297,7 +1465,13 @@ static int drm_ioctl_dispatch(struct fd *fd, int command, void *arg) {
                 case CAP_TIMESTAMP_MONOTONIC: c->value = 1; return 0;
                 case CAP_CURSOR_WIDTH: case CAP_CURSOR_HEIGHT: c->value = 64; return 0;
                 case CAP_CRTC_IN_VBLANK_EVENT: c->value = 1; return 0;
+                // Core caps a real kernel always answers; these features are not
+                // offered here, so the honest answer is 0 rather than EINVAL.
+                case CAP_ASYNC_PAGE_FLIP: case CAP_ADDFB2_MODIFIERS:
+                case CAP_PAGE_FLIP_TARGET: case CAP_SYNCOBJ: case CAP_SYNCOBJ_TIMELINE:
+                case CAP_ATOMIC_ASYNC_PAGE_FLIP: c->value = 0; return 0;
             }
+            if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "DRM: get_cap %llu unsupported\n", (unsigned long long) c->capability);
             return _EINVAL;
         }
         // Legacy modesetting only: atomic and writeback are refused.
@@ -1424,7 +1598,7 @@ static int drm_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages,
                 bytes <= b->size - ((uint64_t) offset - b->map_offset))
             found = b;
     }
-    struct fd *source = found ? fd_retain(found->source) : NULL;
+    struct fd *source = found && found->source ? fd_retain(found->source) : NULL;   // unmappable blobs have none
     uint64_t at = found ? found->offset + ((uint64_t) offset - found->map_offset) : 0;
     unlock(&f->lock);
     if (!source) return _EINVAL;

@@ -49,7 +49,16 @@ linuxrunner_desktop() {
     if [ -n "$_lr_d" ]; then
         export DISPLAY="$_lr_d" XAUTHORITY="$_lr_x" XDG_SESSION_TYPE=x11
         export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb}
-        if [ "$_lr_g" = 1 ]; then export LR_GUI_NATIVE_VIRGL=1; else unset LR_GUI_NATIVE_VIRGL; fi
+        if [ "$_lr_g" = 1 ]; then
+            export LR_GUI_NATIVE_VIRGL=1
+            # OpenGL 4.x programs (Blender) through the Metal bridge (session.sh).
+            _lr_c="${_lr_x%/authority}/gl-core-bin"
+            if [ -d "$_lr_c" ]; then
+                case ":$PATH:" in *":$_lr_c:"*) ;; *) export PATH="$_lr_c:$PATH";; esac
+                export LR_GUI_SUPPORT=/home/mobile/Downloads/.linuxrunner/gui
+            fi
+            unset _lr_c
+        else unset LR_GUI_NATIVE_VIRGL; fi
     else unset DISPLAY XAUTHORITY; fi
     export QT_FORCE_STDERR_LOGGING=${QT_FORCE_STDERR_LOGGING:-1}
     if [ "$(id -u)" != 0 ]; then

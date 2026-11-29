@@ -22,6 +22,11 @@ struct SetupWizardView: View {
     @StateObject private var kali = KaliInstaller()
     @StateObject private var ubuntu = UbuntuInstaller()
     @StateObject private var voidInstaller = VoidInstaller()
+    @StateObject private var nixosInstaller = ImageDistroInstaller(.nixos)
+    @StateObject private var manjaroInstaller = ImageDistroInstaller(.manjaro)
+    @StateObject private var opensuseInstaller = ImageDistroInstaller(.opensuse)
+    @StateObject private var gentooInstaller = ImageDistroInstaller(.gentoo)
+    private var imageInstaller: ImageDistroInstaller? { ["nixos": nixosInstaller, "manjaro": manjaroInstaller, "opensuse": opensuseInstaller, "gentoo": gentooInstaller][distribution] }
     @StateObject private var steamos = SteamOSInstaller()
     @State private var steamOSImporter = false
     @State private var username = ""
@@ -68,8 +73,8 @@ struct SetupWizardView: View {
             if !manager.environments.isEmpty { Section { Text("Configure an existing environment or install another distribution. Your files and accounts are preserved.").font(.footnote) } }
             Section { Button("Continue") { stepRaw = SetupStep.distribution.rawValue } }
         case .distribution:
-            Section(footer: Text("Debian is recommended. Arch Linux ARM is a rolling release with pacman and experimental X11/Wayland desktops. Fedora offers experimental DNF userspace with a lightweight X11 desktop. Ubuntu Base is experimental and uses APT. Kali Linux is the official Kali userspace with its Xfce desktop and optional standard tools; kernel-level features such as monitor-mode Wi-Fi, raw packet capture and kernel modules are not available on iOS. Alpine is small and mainly for the terminal. SteamOS ARM64 is experimental: it is installed from Valve's SteamFrame recovery image (not official SteamOS support; Steam games are not supported). Desktop compatibility varies.")) {
-                Picker("Distribution", selection: $distribution) { Text("Debian GNU/Linux 13 (ARM64) — recommended").tag("debian"); Text("Arch Linux ARM (ARM64)").tag("arch"); Text("Fedora Linux 44 (ARM64)").tag("fedora"); Text("Ubuntu \(UbuntuImage.version) (ARM64) — experimental").tag("ubuntu"); Text("Pop!_OS 24.04 (ARM64) — experimental").tag("pop"); Text("Zorin OS 18 (ARM64) — experimental").tag("zorin"); Text("Void Linux (ARM64) — experimental").tag("void"); Text("Kali Linux \(KaliImage.version) (ARM64)").tag("kali"); Text("Alpine Linux 3.24 (ARM64)").tag("alpine"); Text("SteamOS ARM64 — experimental").tag("steamos") }.pickerStyle(.inline).labelsHidden()
+            Section(footer: Text("Debian is recommended. Arch Linux ARM is a rolling release with pacman and experimental X11/Wayland desktops. Fedora offers experimental DNF userspace with a lightweight X11 desktop. Ubuntu Base uses APT; Pop!_OS and Zorin OS build on it, and Void Linux is an independent, very light rolling release. Kali Linux is the official Kali userspace with its Xfce desktop and optional standard tools; kernel-level features such as monitor-mode Wi-Fi, raw packet capture and kernel modules are not available on iOS. Alpine is small and mainly for the terminal. SteamOS ARM64 is experimental: it is installed from Valve's SteamFrame recovery image (not official SteamOS support; Steam games are not supported). Desktop compatibility varies.")) {
+                Picker("Distribution", selection: $distribution) { Text("Debian GNU/Linux 13 (ARM64) — recommended").tag("debian"); Text("Arch Linux ARM (ARM64)").tag("arch"); Text("Fedora Linux 44 (ARM64)").tag("fedora"); Text("Ubuntu \(UbuntuImage.version) (ARM64)").tag("ubuntu"); Text("Pop!_OS 24.04 (ARM64)").tag("pop"); Text("Zorin OS 18 (ARM64)").tag("zorin"); Text("Void Linux (ARM64)").tag("void"); Text("NixOS \(ImageDistribution.nixos.version) (ARM64) — experimental").tag("nixos"); Text("Manjaro ARM (ARM64) — experimental").tag("manjaro"); Text("openSUSE Tumbleweed (ARM64) — experimental").tag("opensuse"); Text("Gentoo (ARM64) — experimental").tag("gentoo"); Text("Kali Linux \(KaliImage.version) (ARM64)").tag("kali"); Text("Alpine Linux 3.24 (ARM64)").tag("alpine"); Text("SteamOS ARM64 — experimental").tag("steamos") }.pickerStyle(.inline).labelsHidden()
             }
             let installed = manager.environments.filter { ($0.distributionID ?? "alpine") == distribution }
             if !installed.isEmpty {
@@ -101,11 +106,11 @@ struct SetupWizardView: View {
         let manifest = try? DebianManifest.load()
         let steamManifest = try? SteamOSManifest.load()
         let alpineBytes = Int64((try? Bundle.main.url(forResource: "root", withExtension: "tar.gz")?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        let download = distribution == "debian" ? (manifest?.downloadBytes ?? 0) : distribution == "fedora" ? FedoraImage.bytes : distribution == "kali" ? KaliImage.bytes : ["ubuntu", "pop", "zorin"].contains(distribution) ? UbuntuImage.bytes : distribution == "void" ? VoidImage.bytes : 0
+        let download = distribution == "debian" ? (manifest?.downloadBytes ?? 0) : distribution == "fedora" ? FedoraImage.bytes : distribution == "kali" ? KaliImage.bytes : ["ubuntu", "pop", "zorin"].contains(distribution) ? UbuntuImage.bytes : distribution == "void" ? VoidImage.bytes : distribution == "nixos" ? ImageDistribution.nixos.bytes : distribution == "manjaro" ? ImageDistribution.manjaro.bytes : distribution == "opensuse" ? 41_000_000 : distribution == "gentoo" ? 247_000_000 : 0
         let installed = distribution == "debian" ? (manifest?.installedBytes ?? 0) : alpineBytes * 3
         Section("Storage") {
-            row("Download", distribution == "steamos" ? (steamManifest.flatMap { SteamOSInstaller.downloadedImage($0) } != nil ? "Already downloaded" : ByteCountFormatter.string(fromByteCount: steamManifest?.source?.bytes ?? 0, countStyle: .file) + " from Valve") : distribution == "arch" ? "Calculated from the signed package selection" : ["debian", "fedora", "kali", "ubuntu", "pop", "zorin", "void"].contains(distribution) ? ByteCountFormatter.string(fromByteCount: download, countStyle: .file) : "None (included in the app)")
-            row(distribution == "debian" || distribution == "steamos" ? "Installed size" : "Installed size (estimate)", distribution == "steamos" ? ByteCountFormatter.string(fromByteCount: steamManifest?.installedBytes ?? 0, countStyle: .file) : distribution == "arch" ? "At least 1.5 GB free for base installation" : distribution == "void" ? "At least 1.5 GB free for base installation" : distribution == "fedora" || ["ubuntu", "pop", "zorin"].contains(distribution) ? "At least 2 GB free for base installation" : distribution == "kali" ? "About 0.9 GB base; desktop about 2 GB more; standard tools about 6 GB more" : ByteCountFormatter.string(fromByteCount: installed, countStyle: .file))
+            row("Download", distribution == "steamos" ? (steamManifest.flatMap { SteamOSInstaller.downloadedImage($0) } != nil ? "Already downloaded" : ByteCountFormatter.string(fromByteCount: steamManifest?.source?.bytes ?? 0, countStyle: .file) + " from Valve") : distribution == "arch" ? "Calculated from the signed package selection" : ["debian", "fedora", "kali", "ubuntu", "pop", "zorin", "void", "nixos", "manjaro", "opensuse", "gentoo"].contains(distribution) ? ByteCountFormatter.string(fromByteCount: download, countStyle: .file) : "None (included in the app)")
+            row(distribution == "debian" || distribution == "steamos" ? "Installed size" : "Installed size (estimate)", distribution == "steamos" ? ByteCountFormatter.string(fromByteCount: steamManifest?.installedBytes ?? 0, countStyle: .file) : distribution == "arch" ? "At least 1.5 GB free for base installation" : distribution == "void" ? "At least 1.5 GB free for base installation" : distribution == "nixos" ? "About 1.1 GB base; packages add more" : distribution == "manjaro" ? "At least 2 GB free for base installation" : distribution == "opensuse" ? "At least 1.5 GB free for base installation" : distribution == "gentoo" ? "About 1.5 GB base with the ebuild tree; at least 3 GB free" : distribution == "fedora" || ["ubuntu", "pop", "zorin"].contains(distribution) ? "At least 2 GB free for base installation" : distribution == "kali" ? "About 0.9 GB base; desktop about 2 GB more; standard tools about 6 GB more" : ByteCountFormatter.string(fromByteCount: installed, countStyle: .file))
             row("Available", ByteCountFormatter.string(fromByteCount: free, countStyle: .file))
         }
         if distribution == "debian" {
@@ -138,13 +143,15 @@ struct SetupWizardView: View {
                 if ubuntu.running { Text(ubuntu.message); ProgressView(value: ubuntu.fraction); Button("Cancel", role: .destructive) { ubuntu.cancel() } }
                 else { Button("Install \(flavor?.name ?? "Ubuntu")") { startInstall() }.disabled(free < Int64(2_000_000_000)) }
                 if let failure = ubuntu.failure { Text(failure).foregroundStyle(.red); Button("Try Again") { startInstall() } }
-            } footer: { Text(flavor.map { "\($0.name) \($0.version) is Ubuntu 24.04 with \($0.vendor) on top. LinuxRunner installs Canonical's official Ubuntu Base ARM64 (verified against its signed checksum), then adds \($0.vendor) (verified with its signing key) during desktop setup. Experimental; physical-device compatibility requires further testing." } ?? "Official Ubuntu Base ARM64, verified against Canonical's signed checksum. Experimental; desktop and physical-device compatibility require further testing.") }
+            } footer: { Text(flavor.map { "\($0.name) \($0.version) is Ubuntu 24.04 with \($0.vendor) on top. LinuxRunner installs Canonical's official Ubuntu Base ARM64 (verified against its signed checksum), then adds \($0.vendor) (verified with its signing key) during desktop setup." } ?? "Official Ubuntu Base ARM64, verified against Canonical's signed checksum.") }
         } else if distribution == "void" {
             Section {
                 if voidInstaller.running { Text(voidInstaller.message); ProgressView(value: voidInstaller.fraction); Button("Cancel", role: .destructive) { voidInstaller.cancel() } }
                 else { Button("Install Void Linux") { startInstall() }.disabled(free < Int64(1_500_000_000)) }
                 if let failure = voidInstaller.failure { Text(failure).foregroundStyle(.red); Button("Try Again") { startInstall() } }
             } footer: { Text("Void Linux's official ARM64 ROOTFS (\(VoidImage.version)), checked against Void's signed checksum; packages come from Void's signed xbps repositories. The image's preset root password is locked at first start; you create your own account next. Runs with LinuxRunner, without a Linux kernel or runit.") }
+        } else if let installer = imageInstaller {
+            ImageInstallSection(installer: installer, free: free, note: ["gentoo"].contains(distribution) ? " Terminal environment; desktops are not offered on \(installer.image.name) yet." : "") { startInstall() }
         } else if distribution == "steamos" {
             Section {
                 Text(steamos.message)
@@ -312,6 +319,8 @@ struct SetupWizardView: View {
             ubuntu.install { environment in manager.acceptInstalled(environment); finish(environment.rootfsName) }
         } else if distribution == "void" {
             voidInstaller.install { environment in manager.acceptInstalled(environment); finish(environment.rootfsName) }
+        } else if let installer = imageInstaller {
+            installer.install { environment in manager.acceptInstalled(environment); finish(environment.rootfsName) }
         } else if distribution == "alpine" {
             manager.error = nil; manager.create(name: "Alpine Linux")
             Task { @MainActor in
@@ -440,47 +449,52 @@ enum DesktopCatalog {
         if LRRuntimeBridge.activeEnvironmentIsArch() { return "arch" }
         if LRRuntimeBridge.activeEnvironmentIsFedora() { return "fedora" }
         if LRRuntimeBridge.activeEnvironmentIsVoid() { return "void" }
+        if let id = LRRuntimeBridge.activeDistributionID(), ["nixos", "manjaro", "opensuse", "gentoo"].contains(id) { return id }
         return "alpine"
     }
     static func distributionName(_ d: String) -> String {
         if d == "ubuntu", let flavor = LRRuntimeBridge.activeFlavor().flatMap(UbuntuFlavor.init(rawValue:)) { return flavor.name }
-        switch d { case "debian": return "Debian"; case "ubuntu": return "Ubuntu"; case "arch": return "Arch Linux ARM"; case "fedora": return "Fedora"; case "kali": return "Kali Linux"; case "void": return "Void Linux"; default: return "Alpine Linux" }
+        switch d { case "debian": return "Debian"; case "ubuntu": return "Ubuntu"; case "arch": return "Arch Linux ARM"; case "fedora": return "Fedora"; case "kali": return "Kali Linux"; case "void": return "Void Linux"; case "nixos": return "NixOS"; case "manjaro": return "Manjaro ARM"; case "opensuse": return "openSUSE Tumbleweed"; case "gentoo": return "Gentoo"; default: return "Alpine Linux" }
+    }
+    /// Desktops verified to install, start and take input in LinuxRunner on
+    /// each distribution (Ubuntu-based flavors separately). Anything else is
+    /// not offered, so nobody downloads a desktop that will not start.
+    static let verified: [String: [String]] = [
+        "debian": ["linuxrunner", "xfce", "lxqt", "i3", "wayfire", "plasma", "mate", "cinnamon", "budgie"],
+        "ubuntu": ["linuxrunner", "gnome", "xfce", "mate", "cinnamon", "budgie"],
+        "zorin": ["linuxrunner", "gnome"],
+        "pop": ["linuxrunner", "xfce", "cosmic"],
+        "kali": ["linuxrunner", "xfce"],
+        "arch": ["linuxrunner", "lxqt", "i3", "enlightenment", "wayfire", "hyprland", "plasma", "xfce", "mate"],
+        "fedora": ["linuxrunner", "plasma", "xfce", "mate", "i3"],
+        "alpine": ["linuxrunner", "lxqt", "i3"],
+        "void": ["linuxrunner", "xfce"],
+        "nixos": ["linuxrunner", "xfce"],   // installed with Nix (nixos-profile.sh); GPU display on virgl verified on the Mac
+        "opensuse": ["linuxrunner", "xfce"],   // software display (xvfb) on openSUSE so far
+        "manjaro": ["linuxrunner", "xfce"],
+        "gentoo": [],     // terminal only until Gentoo package names are added
+    ]
+    /// The distribution key for the table: Zorin OS and Pop!_OS have their own lists.
+    static func catalogKey(_ d: String) -> String {
+        if d == "ubuntu", let flavor = LRRuntimeBridge.activeFlavor(), verified[flavor] != nil { return flavor }
+        return d
     }
     static func unavailableReason(_ id: String, _ d: String) -> String? {
-        switch (id, d) {
-        case ("linuxrunner", _): return nil
-        case ("xfce", "void"): return nil   // Void's own desktop
-        case (_, "void"): return "Not yet tested on Void Linux in LinuxRunner."
-        case ("i3", _) where LRRuntimeBridge.activeEnvironmentIsSteamOS(): return "i3 installation is not available for this environment."
-        case ("i3", "debian"), ("i3", "ubuntu"), ("i3", "kali"), ("i3", "arch"), ("i3", "fedora"), ("i3", "alpine"): return nil
-        case ("gnome", "ubuntu"): return nil
-        case ("gnome", _): return "Ubuntu GNOME is currently available only for Ubuntu."
-        case ("cosmic", "ubuntu") where LRRuntimeBridge.activeFlavor() == "pop": return nil
+        if id == "i3" && LRRuntimeBridge.activeEnvironmentIsSteamOS() { return "i3 installation is not available for this environment." }
+        let key = catalogKey(d)
+        if verified[key]?.contains(id) == true { return nil }
+        switch (id, key) {
+        case ("gnome", _): return "Ubuntu GNOME and Zorin Desktop are offered on Ubuntu and Zorin OS."
         case ("cosmic", _): return "COSMIC is Pop!_OS's desktop; it is offered on Pop!_OS."
-        case ("mate", "ubuntu"), ("cinnamon", "ubuntu"), ("budgie", "ubuntu"), ("xfce", "ubuntu"): return nil
-        case (_, "ubuntu"): return "This Ubuntu desktop has not yet been tested in LinuxRunner."
-        case ("xfce", "kali"), ("xfce", "debian"): return nil
-        case ("xfce", _): return "Offered on Debian, Ubuntu-based distributions and Kali; not yet tested on this distribution."
-        case (_, "kali") where id != "linuxrunner": return "Kali's desktop is Xfce; other desktops are not yet tested on Kali."
-        case ("lxqt", "fedora"): return "Not yet tested with Fedora in LinuxRunner, so it is not offered yet."
-        case ("lxqt", _): return nil
+        case ("hyprland", _): return "Hyprland needs Arch Linux ARM, which packages it for this setup."
         case ("enlightenment", "debian"): return "Debian's Enlightenment session stops at its splash screen in LinuxRunner."
-        case ("enlightenment", "fedora"): return "Not yet tested with Fedora in LinuxRunner, so it is not offered yet."
-        case ("enlightenment", _): return nil
-        case ("wayfire", "alpine"): return "Alpine's packages lack what LinuxRunner's Wayfire session needs."
-        case ("wayfire", _): return nil
-        case ("plasma", "alpine"): return "LinuxRunner's Plasma session supports Debian, Arch Linux ARM and Fedora only."
-        case ("plasma", _): return nil
-        case ("mate", "alpine"), ("mate", "kali"): return "Not yet tested on this distribution in LinuxRunner."
-        case ("mate", _): return nil
         case ("cinnamon", "alpine"), ("budgie", "alpine"): return "Alpine Linux does not package this desktop."
-        case ("cinnamon", "kali"), ("budgie", "kali"): return "Not yet tested on this distribution in LinuxRunner."
-        case ("cinnamon", _), ("budgie", _): return nil
-        case ("hyprland", "arch"): return nil
-        case ("hyprland", "debian"): return "Debian 13 does not package Hyprland; it needs Arch Linux ARM."
-        case ("hyprland", _): return "Needs Arch Linux ARM, which packages Hyprland for this setup."
-        default: return "Not available."
+        default: return "Not yet verified on \(distributionName(d)) in LinuxRunner, so it is not offered."
         }
+    }
+    /// What pickers list: verified desktops, plus any already installed.
+    static func offered(_ d: String) -> [DesktopOption] {
+        options.filter { unavailableReason($0.id, d) == nil || ($0.id != "linuxrunner" && isInstalled($0.id)) }
     }
     static func isInstalled(_ id: String) -> Bool {
         switch id {
@@ -509,5 +523,21 @@ enum DesktopCatalog {
         case "mate", "cinnamon", "budgie", "cosmic": return { LRRuntimeBridge.installDesktop(id, progress: $0, completion: $1) }
         default: return nil
         }
+    }
+}
+
+
+/// Install section for distributions that come from one official image.
+private struct ImageInstallSection: View {
+    @ObservedObject var installer: ImageDistroInstaller
+    let free: Int64
+    let note: String
+    let start: () -> Void
+    var body: some View {
+        Section {
+            if installer.running { Text(installer.message); ProgressView(value: installer.fraction); Button("Cancel", role: .destructive) { installer.cancel() } }
+            else { Button("Install \(installer.image.name)") { start() }.disabled(free < installer.image.minimumFree) }
+            if let failure = installer.failure { Text(failure).foregroundStyle(.red); Button("Try Again") { start() } }
+        } footer: { Text(installer.image.source + note) }
     }
 }

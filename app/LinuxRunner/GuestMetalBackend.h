@@ -504,6 +504,20 @@ static int LRGuestMetalLink(void *context,struct lr_gl_link *r) {
     if(!program){
       NSError *e=nil;id<MTLLibrary> vl=[c.device newLibraryWithSource:vertex options:nil error:&e];
       id<MTLLibrary> fl=vl?[c.device newLibraryWithSource:fragment options:nil error:&e]:nil;
+      if(!fl&&e&&getenv("LR_GUEST_METAL_DUMP_FAILED")){   // diagnostics: the rejected sources
+       NSString *dir=@(getenv("LR_GUEST_METAL_DUMP_FAILED"));
+       [vertex writeToFile:[dir stringByAppendingFormat:@"/program-%u.vert.metal",r->name] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+       [fragment writeToFile:[dir stringByAppendingFormat:@"/program-%u.frag.metal",r->name] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+       [e.localizedDescription writeToFile:[dir stringByAppendingFormat:@"/program-%u.error.txt",r->name] atomically:YES encoding:NSUTF8StringEncoding error:nil];}
+      // SPIRV-Cross's array copy helpers take plain arrays; some programs copy
+      // arrays it wrapped in spvUnsafeArray. Translate once more with plain
+      // arrays (only this program) before falling back to Mesa.
+      if(!fl&&e&&[e.localizedDescription containsString:@"spvArrayCopy"]){
+       lr_glsl_native_arrays=1;void *retry=lr_glsl_link(c.shaders[@(r->vertex)].pointerValue,c.shaders[@(r->fragment)].pointerValue,r);lr_glsl_native_arrays=0;
+       NSString *rv=retry?[NSString stringWithUTF8String:lr_glsl_msl(retry,0)]:nil,*rf=retry?[NSString stringWithUTF8String:lr_glsl_msl(retry,1)]:nil;
+       NSError *e2=nil;id<MTLLibrary> vl2=rv?[c.device newLibraryWithSource:rv options:nil error:&e2]:nil;id<MTLLibrary> fl2=vl2&&rf?[c.device newLibraryWithSource:rf options:nil error:&e2]:nil;
+       if(fl2){lr_glsl_program_destroy(compiled);compiled=retry;vertex=rv;fragment=rf;vl=vl2;fl=fl2;e=nil;}
+       else if(retry)lr_glsl_program_destroy(retry);}
       MTLRenderPipelineDescriptor *d=[MTLRenderPipelineDescriptor new];d.vertexFunction=[vl newFunctionWithName:@"main0"];d.fragmentFunction=[fl newFunctionWithName:@"main0"];
       for(unsigned i=0;i<4;i++){id<MTLTexture> target=LRGuestColorTarget(c,i);d.colorAttachments[i].pixelFormat=target?target.pixelFormat:MTLPixelFormatInvalid;}d.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;d.stencilAttachmentPixelFormat=MTLPixelFormatStencil8;
       MTLVertexDescriptor *vd=[MTLVertexDescriptor vertexDescriptor];vd.layouts[0].stride=sizeof(struct lr_gl_vertex);
@@ -529,6 +543,7 @@ static int LRGuestMetalLink(void *context,struct lr_gl_link *r) {
     return 0;
  }
 }
+static int LRGuestMetalLinkRawBlocks(void *context,struct lr_gl_link *r){lr_glsl_raw_blocks=1;int result=LRGuestMetalLink(context,r);lr_glsl_raw_blocks=0;return result;}
 static MTLSamplerAddressMode LRTextureAddress(unsigned value){return value==0x2901?MTLSamplerAddressModeRepeat:value==0x8370?MTLSamplerAddressModeMirrorRepeat:MTLSamplerAddressModeClampToEdge;}
 static id<MTLSamplerState> LRTextureSampler(id<MTLDevice> device,const struct lr_gpu_texture *p){
  MTLSamplerDescriptor *d=[MTLSamplerDescriptor new];d.sAddressMode=LRTextureAddress(p->wrap_s);d.tAddressMode=LRTextureAddress(p->wrap_t);
@@ -655,32 +670,32 @@ static NSArray *LRGuestInstancePipeline(LRGuestMetalContext *c,LRGuestMetalProgr
 static int LRGuestMetalDrawProgramIndexed(void *context,const struct lr_gl_draw *r,unsigned flags,unsigned instances,const uint32_t *indices,unsigned indexCount,unsigned baseInstance) {
  @autoreleasepool {
   LRGuestMetalContext *c=(__bridge LRGuestMetalContext *)context;LRGuestMetalProgram *p=c.programs[@(r->program)];
-  if(!instances||instances>LR_GPU_MAX_INSTANCES||!p||!c.target||(c.boundFramebuffer&&LRGuestFramebufferStatus(c.framebuffers[@(c.boundFramebuffer)])!=0x8cd5))return -22;
+  if(!instances||instances>LR_GPU_MAX_INSTANCES||!p||!c.target||(c.boundFramebuffer&&LRGuestFramebufferStatus(c.framebuffers[@(c.boundFramebuffer)])!=0x8cd5))do{static int t_1;if(t_1++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=1 program=%u\n",r->program);return -22;}while(0);
   // Typed packets are opaque to the syscall layer. Validate the values using
   // immutable compiler reflection before any cast, encoding or resource lookup.
   const struct lr_gpu_instance_attributes *typedInstances=c.instanceData.bytes;
   struct lr_gl_link reflection=p.reflection;struct lr_gl_uniform_extents extents=p.extents;struct lr_gl_storages storages=p.storages;
-  uint32_t storageSizes[31]={0};for(unsigned i=0;i<storages.count;i++){id<MTLBuffer> buffer=p.storageBuffers[@(i)];if(buffer.length<storages.block[i].min_bytes)return -22;
-   if(storages.block[i].vertex_binding!=UINT32_MAX){storageSizes[storages.block[i].vertex_binding]=buffer.length;if(typedInstances)for(unsigned a=0;a<LR_GL_MAX_ATTRIBUTES;a++)if(typedInstances->divisor[a])return -22;}
+  uint32_t storageSizes[31]={0};for(unsigned i=0;i<storages.count;i++){id<MTLBuffer> buffer=p.storageBuffers[@(i)];if(buffer.length<storages.block[i].min_bytes)do{static int t_2;if(t_2++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=2 program=%u\n",r->program);return -22;}while(0);
+   if(storages.block[i].vertex_binding!=UINT32_MAX){storageSizes[storages.block[i].vertex_binding]=buffer.length;if(typedInstances)for(unsigned a=0;a<LR_GL_MAX_ATTRIBUTES;a++)if(typedInstances->divisor[a])do{static int t_3;if(t_3++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=3 program=%u\n",r->program);return -22;}while(0);}
    if(storages.block[i].fragment_binding!=UINT32_MAX)storageSizes[storages.block[i].fragment_binding]=buffer.length;
   }
   for(unsigned i=0;i<reflection.uniforms;i++){
    unsigned kind=lr_gl_type_kind(reflection.uniform[i].type),n=lr_gl_type_components(reflection.uniform[i].type);
-   if(kind==4)for(unsigned j=0;j<n;j++)if(!isfinite(r->uniform[i][j]))return -22;   // sampler names index tables; float values may be non-finite as in GL
-   if(kind==4&&(r->uniform[i][0]<0||(r->uniform[i][0]>LR_GPU_MAX_TEXTURES&&(r->uniform[i][0]<=LR_GPU_RESIDENT_SAMPLER_BASE||r->uniform[i][0]>LR_GPU_RESIDENT_SAMPLER_BASE+LR_GPU_MAX_RESIDENT))||r->uniform[i][0]!=floorf(r->uniform[i][0])))return -22;
+   if(kind==4)for(unsigned j=0;j<n;j++)if(!isfinite(r->uniform[i][j]))do{static int t_4;if(t_4++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=4 program=%u\n",r->program);return -22;}while(0);   // sampler names index tables; float values may be non-finite as in GL
+   if(kind==4&&(r->uniform[i][0]<0||(r->uniform[i][0]>LR_GPU_MAX_TEXTURES&&(r->uniform[i][0]<=LR_GPU_RESIDENT_SAMPLER_BASE||r->uniform[i][0]>LR_GPU_RESIDENT_SAMPLER_BASE+LR_GPU_MAX_RESIDENT))||r->uniform[i][0]!=floorf(r->uniform[i][0])))do{static int t_5;if(t_5++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=5 program=%u\n",r->program);return -22;}while(0);
   }
   for(unsigned a=0;a<reflection.attributes;a++){
    unsigned columns=reflection.attribute[a].type==0x8b5c?4:1;for(unsigned col=0;col<columns;col++){unsigned slot=reflection.attribute[a].location+col,kind=lr_gl_type_kind(reflection.attribute[a].type),n=columns==4?4:lr_gl_type_components(reflection.attribute[a].type);
    if(kind)continue;
-   if(typedInstances&&typedInstances->divisor[slot]){for(unsigned i=0;i<typedInstances->count[slot];i++)for(unsigned j=0;j<n;j++)if(!isfinite(typedInstances->value[slot][i][j]))return -22;}
-   else for(unsigned i=0;i<r->count;i++)for(unsigned j=0;j<n;j++)if(!isfinite(r->vertex[i].attribute[slot][j]))return -22;
+   if(typedInstances&&typedInstances->divisor[slot]){for(unsigned i=0;i<typedInstances->count[slot];i++)for(unsigned j=0;j<n;j++)if(!isfinite(typedInstances->value[slot][i][j]))do{static int t_6;if(t_6++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=6 program=%u\n",r->program);return -22;}while(0);}
+   else for(unsigned i=0;i<r->count;i++)for(unsigned j=0;j<n;j++)if(!isfinite(r->vertex[i].attribute[slot][j]))do{static int t_7;if(t_7++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=7 program=%u\n",r->program);return -22;}while(0);
   }}
   if(c.boundFramebuffer&&!c.framebuffers[@(c.boundFramebuffer)].depth)flags&=~LR_GPU_DEPTH_TEST_BIT;
-  for(unsigned i=0;i<p.reflection.uniforms;i++)if(p.reflection.uniform[i].type==0x8b5e&&c.boundFramebuffer&&c.textures[@((unsigned)r->uniform[i][0])]==c.framebuffers[@(c.boundFramebuffer)].color)return -22;
+  for(unsigned i=0;i<p.reflection.uniforms;i++)if(p.reflection.uniform[i].type==0x8b5e&&c.boundFramebuffer&&c.textures[@((unsigned)r->uniform[i][0])]==c.framebuffers[@(c.boundFramebuffer)].color)do{static int t_8;if(t_8++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=8 program=%u\n",r->program);return -22;}while(0);
   const struct lr_gl_blocks *reflectionBlocks=p.blocksData.bytes;
-  NSArray<NSMutableData *> *blocks=c.uniformBlockData[@(r->program)];if(reflectionBlocks->count&&blocks.count!=reflectionBlocks->count)return -22;
-  size_t blockBytes=0;for(unsigned i=0;i<reflectionBlocks->count;i++){if(blocks[i].length!=reflectionBlocks->block[i].bytes)return -22;blockBytes+=(blocks[i].length+255)&~(NSUInteger)255;}
-  size_t arrayBytes=0;for(unsigned i=0;i<extents.count;i++)if(extents.uniform[i].elements>1){if(p.arrayData[@(i)].length!=extents.uniform[i].elements*extents.uniform[i].stride)return -22;arrayBytes+=(p.arrayData[@(i)].length+255)&~(NSUInteger)255;}
+  NSArray<NSMutableData *> *blocks=c.uniformBlockData[@(r->program)];if(reflectionBlocks->count&&blocks.count!=reflectionBlocks->count)do{static int t_9;if(t_9++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=9 program=%u\n",r->program);return -22;}while(0);
+  size_t blockBytes=0;for(unsigned i=0;i<reflectionBlocks->count;i++){if(blocks[i].length!=reflectionBlocks->block[i].bytes)do{static int t_10;if(t_10++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=10 program=%u\n",r->program);return -22;}while(0);blockBytes+=(blocks[i].length+255)&~(NSUInteger)255;}
+  size_t arrayBytes=0;for(unsigned i=0;i<extents.count;i++)if(extents.uniform[i].elements>1){if(p.arrayData[@(i)].length!=extents.uniform[i].elements*extents.uniform[i].stride)do{static int t_11;if(t_11++<2)fprintf(stderr,"GUEST_METAL_DRAW_REJECT check=11 program=%u\n",r->program);return -22;}while(0);arrayBytes+=(p.arrayData[@(i)].length+255)&~(NSUInteger)255;}
   blockBytes+=arrayBytes;
   size_t bytes=(size_t)r->count*sizeof(struct lr_gl_vertex),indexBytes=(size_t)indexCount*sizeof(uint32_t);
   if(((bytes+255)&~(NSUInteger)255)+blockBytes+((indexBytes+255)&~(NSUInteger)255)>1048576)return -12;
@@ -699,7 +714,9 @@ static int LRGuestMetalDrawProgramIndexed(void *context,const struct lr_gl_draw 
   if(storages.count){[e setVertexBytes:storageSizes length:sizeof storageSizes atIndex:29];[e setFragmentBytes:storageSizes length:sizeof storageSizes atIndex:29];}
   for(unsigned i=0;i<storages.count;i++){id<MTLBuffer> b=p.storageBuffers[@(i)];if(storages.block[i].vertex_binding!=UINT32_MAX)[e setVertexBuffer:b offset:0 atIndex:storages.block[i].vertex_binding];if(storages.block[i].fragment_binding!=UINT32_MAX)[e setFragmentBuffer:b offset:0 atIndex:storages.block[i].fragment_binding];}
   const struct lr_gpu_instance_attributes *instanceData=c.instanceData.bytes;
-  if(instanceData)for(unsigned a=0;a<LR_GL_MAX_ATTRIBUTES;a++)if(instanceData->divisor[a]){if(instanceData->instances!=instances+baseInstance)return -22;[e setVertexBytes:instanceData->value[a] length:instanceData->count[a]*16 atIndex:21+a];}
+  if(instanceData)for(unsigned a=0;a<LR_GL_MAX_ATTRIBUTES;a++)if(instanceData->divisor[a]){if(instanceData->instances!=instances+baseInstance)return -22;NSUInteger length=instanceData->count[a]*16;
+   if(length<4096)[e setVertexBytes:instanceData->value[a] length:length atIndex:21+a];   // setVertexBytes: under 4 KB only
+   else{NSUInteger offset=(c.vertexOffset+255)&~(NSUInteger)255;if(offset+length>c.vertexArena.length)return -12;memcpy((char *)c.vertexArena.contents+offset,instanceData->value[a],length);c.vertexOffset=offset+length;[e setVertexBuffer:c.vertexArena offset:offset atIndex:21+a];}}
   // Immutable per-draw snapshots in the existing shared upload arena. Later
   // BufferSubData calls cannot overwrite data referenced by pending GPU work.
   for(unsigned i=0;i<reflectionBlocks->count;i++){
@@ -785,6 +802,6 @@ static int LRGuestMetalUniformInfo(void *context,struct lr_gpu_request *r){LRGue
 static int LRGuestMetalCopyInfo(void *context,struct lr_gpu_request *r){LRGuestMetalContext *c=(__bridge LRGuestMetalContext *)context;r->submissions=c.computeCopies;r->readbacks=c.rowCopies;r->bytes=c.copyBytes;return 0;}
 #include "GuestMetalResident.h"
 static void LRInstallGuestMetalBackend(void) {
-    static const struct lr_gpu_backend backend={LRGuestMetalCreate,LRGuestMetalDraw,LRGuestMetalRead,LRGuestMetalInfo,LRGuestMetalDestroy,LRGuestMetalSync,LRGuestMetalCompile,LRGuestMetalLink,LRGuestMetalDelete,LRGuestMetalDrawProgram,LRGuestMetalResize,LRGuestMetalTextureUpdate,LRGuestMetalMipmap,LRGuestMetalResourceInfo,LRGuestMetalReadRegion,LRGuestMetalViewport,LRGuestMetalFramebufferCommand,LRGuestMetalQueryBlocks,LRGuestMetalUniformBlocks,LRGuestMetalBlend,LRGuestMetalDrawProgramInstances,LRGuestMetalUniformInfo,LRGuestMetalRenderbufferCommand,LRGuestMetalCopyInfo,LRGuestMetalIndexed,LRGuestMetalInstanceAttributes,LRGuestMetalUniformExtents,LRGuestMetalUniformArray,LRGuestMetalIndexedBase,LRGuestMetalQueryStorages,LRGuestMetalStorageData,LRGuestMetalDepthState,LRGuestMetalImportColor,LRGuestMetalRasterState,LRGuestMetalImportFrame,LRGuestMetalReadFrame,LRGuestMetalDepthTransfer,LRGuestMetalImportMrt,LRGuestMetalReadMrt,LRGuestMetalStencilState,LRGuestMetalStencilTransfer,LRGuestMetalResident};
+    static const struct lr_gpu_backend backend={LRGuestMetalCreate,LRGuestMetalDraw,LRGuestMetalRead,LRGuestMetalInfo,LRGuestMetalDestroy,LRGuestMetalSync,LRGuestMetalCompile,LRGuestMetalLink,LRGuestMetalDelete,LRGuestMetalDrawProgram,LRGuestMetalResize,LRGuestMetalTextureUpdate,LRGuestMetalMipmap,LRGuestMetalResourceInfo,LRGuestMetalReadRegion,LRGuestMetalViewport,LRGuestMetalFramebufferCommand,LRGuestMetalQueryBlocks,LRGuestMetalUniformBlocks,LRGuestMetalBlend,LRGuestMetalDrawProgramInstances,LRGuestMetalUniformInfo,LRGuestMetalRenderbufferCommand,LRGuestMetalCopyInfo,LRGuestMetalIndexed,LRGuestMetalInstanceAttributes,LRGuestMetalUniformExtents,LRGuestMetalUniformArray,LRGuestMetalIndexedBase,LRGuestMetalQueryStorages,LRGuestMetalStorageData,LRGuestMetalDepthState,LRGuestMetalImportColor,LRGuestMetalRasterState,LRGuestMetalImportFrame,LRGuestMetalReadFrame,LRGuestMetalDepthTransfer,LRGuestMetalImportMrt,LRGuestMetalReadMrt,LRGuestMetalStencilState,LRGuestMetalStencilTransfer,LRGuestMetalResident,LRGuestMetalLinkRawBlocks};
     lr_gpu_install(&backend);
 }

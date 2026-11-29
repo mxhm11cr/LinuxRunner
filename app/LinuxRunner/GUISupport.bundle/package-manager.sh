@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 # Literal argv from native UI. No eval, shell expressions or arbitrary options.
 set -eu
 umask 077

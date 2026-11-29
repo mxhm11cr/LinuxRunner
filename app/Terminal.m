@@ -6,6 +6,7 @@
 //
 
 #import "Terminal.h"
+#import "LRArgumentBlock.h"
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
 #include "LinuxInterop.h"
@@ -395,18 +396,22 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }];
 }
 
-+ (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize {
-    char *p = argv;
-    for (NSString *cmd in command) {
-        const char *c = cmd.UTF8String;
-        // Save space for the final NUL byte in argv
-        while (p < argv + maxSize - 1 && (*p++ = *c++));
-        // If we reach the end of the buffer, the last string still needs to be
-        // NUL terminated
-        *p = '\0';
-    }
-    // Add the final NUL byte to argv
-    *++p = '\0';
+// argv as do_execve takes it: each string NUL-terminated, then one more NUL.
+// Sized to the command: a fixed buffer used to cut a long command off without
+// a word (NixOS's boot script, 4392 bytes, lost its tail and bash exited 2).
++ (NSData *)argumentBlockForCommand:(NSArray<NSString *> *)command {
+    return LRArgumentBlock(command);
+}
+
+// Fixed-buffer form, kept for callers with a known small command. Returns NO
+// (and writes an empty argument list) when the command does not fit, instead
+// of truncating it or writing past the buffer.
++ (BOOL)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize {
+    NSData *block = [self argumentBlockForCommand:command];
+    if (maxSize < 2) return NO;
+    if (block.length > maxSize) { argv[0] = argv[1] = '\0'; return NO; }
+    memcpy(argv, block.bytes, block.length);
+    return YES;
 }
 
 + (Terminal *)terminalWithType:(int)type number:(int)number {
@@ -494,7 +499,33 @@ static int ios_tty_init(struct tty *tty) {
     return 0;
 }
 
+extern struct tty_driver ios_console_driver;
+#ifdef LINUXRUNNER
+void LRBootEvent(const char *message);
+// The system console (pid 1's stdout/stderr) has no terminal anyone reads at
+// boot: keep its first lines in the persistent startup log, so a failing init
+// says why (NixOS's init exited 2 with a bash message nobody could see).
+static void ios_console_log(struct tty *tty, const void *buf, size_t len) {
+    static _Atomic size_t logged;
+    if (tty->driver != &ios_console_driver || tty->num != 1 || len == 0) return;   // the boot console only, never a user terminal
+    size_t room = 8192 > logged ? 8192 - logged : 0;
+    if (room == 0) return;
+    size_t take = len < room ? len : room;
+    logged += take;
+    char line[1100];
+    for (size_t at = 0; at < take; ) {
+        size_t n = take - at < 1000 ? take - at : 1000;
+        int k = snprintf(line, sizeof line, "[CONSOLE] %.*s", (int) n, (const char *) buf + at);
+        for (int i = 0; i < k; i++) if (line[i] == '\n' || line[i] == '\r') line[i] = ' ';
+        LRBootEvent(line);
+        at += n;
+    }
+}
+#endif
 static int ios_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
+#ifdef LINUXRUNNER
+    ios_console_log(tty, buf, len);
+#endif
     Terminal *terminal = (__bridge Terminal *) tty->data;
     return [terminal sendOutput:buf length:(int) len];
 }

@@ -108,6 +108,11 @@ extern "C" void *lr_glsl_compile(unsigned stage,const char *source,char *log){
  }catch(const std::exception &e){error(log,e.what());return nullptr;}
 }
 extern "C" void lr_glsl_shader_destroy(void *p){delete static_cast<Shader *>(p);}
+// Set by the Metal backend for one relink when Metal rejected the default
+// translation's array copies (spvArrayCopy* has no overload for arrays that
+// SPIRV-Cross wrapped in spvUnsafeArray): plain arrays make them match.
+_Thread_local int lr_glsl_native_arrays;
+_Thread_local int lr_glsl_raw_blocks;
 extern "C" void *lr_glsl_link(void *v,void *f,lr_gl_link *r){
  try {
   auto *vs=static_cast<Shader *>(v),*fs=static_cast<Shader *>(f);
@@ -164,7 +169,8 @@ extern "C" void *lr_glsl_link(void *v,void *f,lr_gl_link *r){
      if(mt.basetype==spirv_cross::SPIRType::Struct){
       for(unsigned k=0;k<size;k++){std::string element=mn+(mt.array.empty()?"":"["+std::to_string(k)+"]")+".";for(unsigned j=0;j<mt.member_types.size();j++)memberReflect(mt,j,element,offset+k*stride,depth+1);}return;
      }
-     if(block.members>=LR_GL_MAX_BLOCK_MEMBERS||mt.width!=32)throw std::runtime_error("Uniform block member reflection limit/type exceeded");
+     if(mt.width!=32)throw std::runtime_error("Uniform block member type is not 32-bit");
+     if(block.members>=LR_GL_MAX_BLOCK_MEMBERS){if(lr_glsl_raw_blocks)return;throw std::runtime_error("Uniform block member reflection limit exceeded");}
      auto &member=block.member[block.members++];if(!mt.array.empty())mn+="[0]";if(mn.size()>=64)throw std::runtime_error("Uniform member name exceeds limit");std::strcpy(member.name,mn.c_str());member.size=size;
      if(mt.columns>1){if(mt.basetype!=spirv_cross::SPIRType::Float||mt.columns!=mt.vecsize||mt.columns<2||mt.columns>4)throw std::runtime_error("Only square float block matrices supported");member.type=0x8b5a+mt.columns-2;}
      else if(mt.vecsize<1||mt.vecsize>4)throw std::runtime_error("Unsupported block vector");
@@ -233,7 +239,7 @@ extern "C" void *lr_glsl_link(void *v,void *f,lr_gl_link *r){
    // The bridge stores native 1/2/3-channel GL targets in canonical RGBA
    // textures. MSL requires outputs at least as wide as the target; upstream
    // padding preserves used components without changing the original GLSL.
-   opts.pad_fragment_output_components=stage==1;m.set_msl_options(opts);auto common=m.get_common_options();common.vertex.fixup_clipspace=true;m.set_common_options(common);
+   opts.pad_fragment_output_components=stage==1;opts.force_native_arrays=lr_glsl_native_arrays!=0;m.set_msl_options(opts);auto common=m.get_common_options();common.vertex.fixup_clipspace=true;m.set_common_options(common);
    out->msl[stage]=openGLInstanceID(m.compile());if(stage==1)out->msl[stage]=openGLFragmentCoord(out->msl[stage],ir->getOriginUpperLeft(),ir->getPixelCenterInteger());
   }
   out->storages.program=r->name;out->extents.count=r->uniforms;out->extents.program=r->name;

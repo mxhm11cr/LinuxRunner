@@ -66,11 +66,17 @@ uid_t_ userns_view_gid(struct user_ns *ns, uid_t_ global) { return view(ns, glob
 #define VIEW_UID(x) userns_view_uid(current->userns, (x))
 #define VIEW_GID(x) userns_view_gid(current->userns, (x))
 
+#define CAP_SETGID_ 6
 // Capability in the caller's own guest namespace. File capabilities may grant
 // a non-root process a subset; capset must also genuinely narrow root's sets.
 bool ns_capable(int cap) {
     return cap >= 0 && cap < 41 && ((current->cap_effective >> cap) & 1);
 }
+// set*id/setgroups authority: CAP_SETUID / CAP_SETGID, as on Linux (setpriv
+// and capability-aware daemons drop to a user with keep-caps, re-raise
+// CAP_SETGID, then setresgid). Inside a guest user namespace the IDs these
+// calls store are not translated, so there root alone may still change them.
+static bool may_set_ids(int cap) { return current->userns ? superuser() : ns_capable(cap); }
 // File grants are not applied across user namespaces. In-namespace root still
 // obeys bounding-set and no_new_privs restrictions on exec gains.
 void userns_exec_capabilities(void) {
@@ -196,7 +202,7 @@ int_t sys_setuid(uid_t_ uid) {
     uid_t_ old_egid = current->egid;
     STRACE("setuid(%d)", uid);
     if (uid == (uid_t_) -1) return _EINVAL;
-    if (superuser()) {
+    if (may_set_ids(CAP_SETUID_)) {
         current->uid = current->suid = uid;
     } else {
         if (uid != current->uid && uid != current->suid)
@@ -213,7 +219,7 @@ dword_t sys_setresuid(uid_t_ ruid, uid_t_ euid, uid_t_ suid) {
     uid_t_ old_euid = current->euid;
     uid_t_ old_egid = current->egid;
     STRACE("setresuid(%d, %d, %d)", ruid, euid, suid);
-    if (!superuser()) {
+    if (!may_set_ids(CAP_SETUID_)) {
         if (ruid != (uid_t) -1 && ruid != current->uid && ruid != current->euid && ruid != current->suid)
             return _EPERM;
         if (euid != (uid_t) -1 && euid != current->uid && euid != current->euid && euid != current->suid)
@@ -250,7 +256,7 @@ int_t sys_setreuid(uid_t_ ruid, uid_t_ euid) {
     uid_t_ old_euid = current->euid;
     uid_t_ old_egid = current->egid;
     uid_t_ old_ruid = current->uid;
-    if (!superuser()) {
+    if (!may_set_ids(CAP_SETUID_)) {
         if (ruid != (uid_t_) -1 && ruid != current->uid && ruid != current->euid)
             return _EPERM;
         if (euid != (uid_t_) -1 && euid != current->uid && euid != current->euid && euid != current->suid)
@@ -288,7 +294,7 @@ int_t sys_setgid(uid_t_ gid) {
     uid_t_ old_egid = current->egid;
     STRACE("setgid(%d)", gid);
     if (gid == (uid_t_) -1) return _EINVAL;
-    if (superuser()) {
+    if (may_set_ids(CAP_SETGID_)) {
         current->gid = current->sgid = gid;
     } else {
         if (gid != current->gid && gid != current->sgid)
@@ -303,7 +309,7 @@ dword_t sys_setresgid(uid_t_ rgid, uid_t_ egid, uid_t_ sgid) {
     uid_t_ old_euid = current->euid;
     uid_t_ old_egid = current->egid;
     STRACE("setresgid(%d, %d, %d)", rgid, egid, sgid);
-    if (!superuser()) {
+    if (!may_set_ids(CAP_SETGID_)) {
         if (rgid != (uid_t) -1 && rgid != current->gid && rgid != current->egid && rgid != current->sgid)
             return _EPERM;
         if (egid != (uid_t) -1 && egid != current->gid && egid != current->egid && egid != current->sgid)
@@ -338,7 +344,7 @@ int_t sys_setregid(uid_t_ rgid, uid_t_ egid) {
     uid_t_ old_euid = current->euid;
     uid_t_ old_egid = current->egid;
     uid_t_ old_rgid = current->gid;
-    if (!superuser()) {
+    if (!may_set_ids(CAP_SETGID_)) {
         if (rgid != (uid_t_) -1 && rgid != current->gid && rgid != current->egid)
             return _EPERM;
         if (egid != (uid_t_) -1 && egid != current->gid && egid != current->egid && egid != current->sgid)
@@ -368,7 +374,7 @@ int_t sys_getgroups(dword_t size, addr_t list) {
 
 int_t sys_setgroups(dword_t size, addr_t list) {
     STRACE("setgroups(%d, %#x)", size, list);
-    if (!superuser()) return _EPERM;
+    if (!may_set_ids(CAP_SETGID_)) return _EPERM;
     if (size > MAX_GROUPS) return _EINVAL;
     // A bad pointer must not partially change the existing credentials.
     uid_t_ groups[MAX_GROUPS];

@@ -45,6 +45,16 @@ NSString *const LRSystemMemoryMBKey = @"LinuxRunnerSystem.memoryMB";
 #include "fs/drm.h"
 static BOOL LRVirglActive;
 static NSString *LRVirglStatus;   // GPU start result (renderer or failure), nil when not started
+// Vulkan (Venus on KosmicKrisp, experimental): only in builds that embed
+// KosmicKrisp.framework, and only when Settings › Graphics turns it on.
+static BOOL LRVulkanActive;
+static NSString *LRVulkanStatus;
+static NSString *const LRVulkanKey=@"LinuxRunnerGraphics.vulkan";
+static NSString *const LRVulkanStartingKey=@"LinuxRunnerGraphics.vulkanStarting";
+static NSString *LRVulkanDriverPath(void){
+    NSString *path=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"KosmicKrisp.framework/KosmicKrisp"];
+    return [NSFileManager.defaultManager isExecutableFileAtPath:path]?path:nil;
+}
 #import "../iOSFS.h"
 #include "PasswordHash.h"
 @class TerminalViewController;
@@ -327,7 +337,87 @@ static NSString *desktopRoot;
 }
 + (UIViewController *)guiController { return [[UINavigationController alloc] initWithRootViewController:[LRGUIViewController new]]; }
 + (UIViewController *)guiControllerWithConfiguration:(NSDictionary *)configuration {return [[UINavigationController alloc] initWithRootViewController:[[LRGUIViewController alloc] initWithLaunchConfiguration:configuration]];}
+// ---- startup recovery ------------------------------------------------------
+// A distribution whose init fails must never lock the user out of the app.
+// beginBoot records which environment is starting; if the guest init stops
+// (halt hook) or the app itself ends while that environment is still in its
+// startup window, the failure is counted. The next launch then opens in safe
+// mode: Linux is not started automatically, the home screen says what
+// happened and offers to start again, choose another environment or export
+// diagnostics. Settings and environments stay reachable. A boot that stays up
+// past the window clears the count.
+static NSString *const LRBootPendingKey=@"LinuxRunnerBootPending";
+static NSString *const LRBootFailuresKey=@"LinuxRunnerBootFailures";
+static NSString *const LRSafeModeReasonKey=@"LinuxRunnerSafeModeReason";
+static NSString *const LRLastHaltKey=@"LinuxRunnerLastHalt";
+static const double LRStartupWindow=120;
+static NSString *LRSafeModeThisLaunch;
+static CFAbsoluteTime LRBootStartedAt;
+static _Atomic bool LRRuntimeHaltedFlag;
+static int LRHaltStatus;
+static NSString *LRBootRoot;
+static void LRCountBootFailure(NSString *root,NSString *reason,int threshold){
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *failures=[[d dictionaryForKey:LRBootFailuresKey]?:@{} mutableCopy];
+    int count=[failures[root] intValue]+1;failures[root]=@(count);[d setObject:failures forKey:LRBootFailuresKey];
+    if(count>=threshold)[d setObject:reason forKey:LRSafeModeReasonKey];
+    [d synchronize];
+}
++ (void)prepareRecoveryAtLaunch {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSDictionary *pending=[d dictionaryForKey:LRBootPendingKey];
+    if(pending[@"root"]){
+        // The previous launch ended (crash, watchdog, memory) while Linux was
+        // still starting: two such launches in a row start safe mode.
+        LRCountBootFailure(pending[@"root"],[NSString stringWithFormat:@"LinuxRunner closed while %@ was starting.",pending[@"name"]?:pending[@"root"]],2);
+        [d removeObjectForKey:LRBootPendingKey];[d synchronize];
+    }
+    LRSafeModeThisLaunch=[d stringForKey:LRSafeModeReasonKey];
+    if(LRSafeModeThisLaunch)[self logCategory:@"RECOVERY" event:[@"safe mode: runtime not started automatically · " stringByAppendingString:LRSafeModeThisLaunch]];
+}
++ (nullable NSString *)safeModeReason { return LRSafeModeThisLaunch; }
++ (nullable NSDictionary *)lastHalt { return [NSUserDefaults.standardUserDefaults dictionaryForKey:LRLastHaltKey]; }
++ (BOOL)runtimeHalted { return LRRuntimeHaltedFlag; }
++ (void)clearSafeMode {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d removeObjectForKey:LRSafeModeReasonKey];[d removeObjectForKey:LRBootFailuresKey];[d synchronize];
+    LRSafeModeThisLaunch=nil;
+    [self logCategory:@"RECOVERY" event:@"safe mode cleared by the user"];
+}
+static NSString *LRActiveEnvironmentName(void){
+    NSDictionary *catalog=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:LRRuntimeBridge.catalogURL]?:[NSData data] options:0 error:nil];
+    for(NSDictionary *e in catalog[@"environments"])if([e[@"rootfsName"] isEqual:LRRuntimeBridge.activeRootName])return e[@"name"]?:e[@"distribution"];
+    return LRRuntimeBridge.activeRootName;
+}
++ (void)markBootStarted {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    LRBootRoot=self.activeRootName?:@"default";LRBootStartedAt=CFAbsoluteTimeGetCurrent();
+    [d setObject:@{@"root":LRBootRoot,@"name":LRActiveEnvironmentName()?:LRBootRoot,@"at":@(LRBootStartedAt)} forKey:LRBootPendingKey];[d synchronize];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(LRStartupWindow*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if(LRRuntimeHaltedFlag)return;
+        NSMutableDictionary *failures=[[d dictionaryForKey:LRBootFailuresKey]?:@{} mutableCopy];[failures removeObjectForKey:LRBootRoot];
+        [d setObject:failures forKey:LRBootFailuresKey];[d removeObjectForKey:LRBootPendingKey];[d synchronize];
+        [LRRuntimeBridge logCategory:@"RECOVERY" event:@"startup window passed; boot considered healthy"];
+    });
+}
+// From the kernel's halt hook (guest init exited; any thread).
++ (void)runtimeHaltedWithStatus:(int)status {
+    LRRuntimeHaltedFlag=true;LRHaltStatus=status;
+    double elapsed=LRBootStartedAt>0?CFAbsoluteTimeGetCurrent()-LRBootStartedAt:-1;
+    NSString *root=LRBootRoot?:self.activeRootName?:@"default",*name=LRActiveEnvironmentName()?:root;
+    int code=(status>>8)&255,signal=status&0x7f;
+    NSString *how=signal?[NSString stringWithFormat:@"ended by signal %d",signal]:[NSString stringWithFormat:@"exited with status %d",code];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d setObject:@{@"root":root,@"name":name,@"status":@(status),@"elapsed":@(elapsed),@"date":[NSDate date]} forKey:LRLastHaltKey];
+    [d removeObjectForKey:LRBootPendingKey];
+    if(elapsed>=0&&elapsed<LRStartupWindow)
+        LRCountBootFailure(root,[NSString stringWithFormat:@"%@ stopped during startup: its init %@ after %.0f s.",name,how,elapsed],1);
+    [d synchronize];
+    [self logCategory:@"RECOVERY" event:[NSString stringWithFormat:@"guest init %@ after %.1f s; Linux halted, LinuxRunner stays open",how,elapsed]];
+    dispatch_async(dispatch_get_main_queue(),^{[NSNotificationCenter.defaultCenter postNotificationName:@"LinuxRunnerRuntimeHalted" object:nil userInfo:@{@"status":@(status)}];});
+}
 + (BOOL)autoStart {
+    if (LRSafeModeThisLaunch) return NO;   // safe mode: the user starts Linux from the home screen
     id configured = [NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerRuntimeAutoStart"];
     return configured ? [configured boolValue] : ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"LinuxRunnerDiagnostic"] boolValue];
 }
@@ -340,6 +430,7 @@ static NSString *desktopRoot;
     NSAssert(NSThread.isMainThread, @"Boot is serialized on the main thread");
     if (bootAttempted) return NO; // Partial initialization cannot safely restart.
     bootAttempted = YES;
+    [self markBootStarted];
 #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
     // Leave room for guest data, Metal and UIKit within the iOS app limit.
     setenv("ISH_CODE_CAP_MB", "32", 0);
@@ -384,8 +475,34 @@ static NSString *desktopRoot;
         LRBootEvent("[GPU] previous Metal GPU start did not complete; software rendering for this launch");
         [defaults removeObjectForKey:@"LinuxRunnerGraphics.virglStarting"];
     } else if (![gpuMode isEqual:@"software"]) {
+        // Vulkan: the renderer starts Venus with KosmicKrisp loaded straight
+        // from the app (no Vulkan loader). A start that never finished turns
+        // Vulkan off for this launch only; OpenGL (virgl) is unaffected when
+        // Venus does not start.
+        NSString *vulkanDriver = LRVulkanDriverPath();
+        BOOL vulkanInterrupted = [defaults boolForKey:LRVulkanStartingKey];
+        if (vulkanDriver && [defaults boolForKey:LRVulkanKey] && !vulkanInterrupted) {
+            NSString *temporary = NSTemporaryDirectory();   // shared-memory fallback for Vulkan blobs
+            if (temporary.length) setenv("TMPDIR", temporary.fileSystemRepresentation, 1);
+            setenv("LINUXRUNNER_VENUS", "1", 1);
+            setenv("LR_VENUS_ICD", vulkanDriver.fileSystemRepresentation, 1);
+            [defaults setBool:YES forKey:LRVulkanStartingKey];
+        } else {
+            unsetenv("LINUXRUNNER_VENUS"); unsetenv("LR_VENUS_ICD");
+            if (vulkanInterrupted) {
+                LRVulkanStatus = @"the previous Vulkan start did not finish; OpenGL only this time";
+                LRBootEvent("[GPU] previous Vulkan start did not complete; Vulkan off for this launch");
+                [defaults removeObjectForKey:LRVulkanStartingKey];
+            }
+        }
         [defaults setBool:YES forKey:@"LinuxRunnerGraphics.virglStarting"]; [defaults synchronize];
         const struct lr_virgl_backend *virgl = lr_virgl_host_start();
+        if (getenv("LINUXRUNNER_VENUS")) {
+            LRVulkanActive = virgl && virgl->context_create_capset;
+            if (!LRVulkanActive) LRVulkanStatus = @"Venus did not start on KosmicKrisp (needs Metal 4: an A14 or later GPU and iOS 26)";
+            [defaults removeObjectForKey:LRVulkanStartingKey];
+            LRBootEvent(LRVulkanActive ? "[GPU] Vulkan active: Venus on KosmicKrisp (Metal)" : "[GPU] Vulkan unavailable; OpenGL (virgl) only");
+        }
         lr_virgl_install(virgl);
         LRVirglActive = virgl != NULL;
         LRVirglStatus = [NSString stringWithUTF8String:lr_virgl_host_status()];
@@ -638,6 +755,14 @@ static NSString *LRJITLastFailure;   // reason of the last refused or failed act
 #endif
 }
 + (BOOL)virglActive { return LRVirglActive; }
++ (BOOL)vulkanCompiledIn { return LRVulkanDriverPath() != nil; }
++ (BOOL)vulkanActive { return LRVulkanActive; }
++ (BOOL)vulkanEnabled { return [NSUserDefaults.standardUserDefaults boolForKey:LRVulkanKey]; }
++ (void)setVulkanEnabled:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:LRVulkanKey];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:LRVulkanStartingKey];   // an explicit choice retries
+}
++ (NSString *)vulkanStatus { return LRVulkanStatus ?: (LRVulkanActive ? @"Venus on KosmicKrisp (Metal)" : @""); }
 + (void)setDesktopDisplayWidth:(NSUInteger)width height:(NSUInteger)height { drm_set_display_size((unsigned) width, (unsigned) height); }
 // Settings › Graphics: "automatic", "metal" or "software". Automatic starts the
 // Metal GPU and falls back to software when it cannot start; the former on/off
@@ -713,7 +838,8 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     return version>=(pad?14.5:14.2);
 }
 + (NSURL *)stikDebugRequestURL {
-    return LRStikDebugRequest(NSBundle.mainBundle.bundleIdentifier,getpid(),self.requiresPreparedJITRegion);
+    NSURL *script=[NSBundle.mainBundle.privateFrameworksURL URLByAppendingPathComponent:@"StikJIT.framework/universal.js"];
+    return LRStikDebugRequest(NSBundle.mainBundle.bundleIdentifier,getpid(),self.requiresPreparedJITRegion,script?[NSData dataWithContentsOfURL:script]:nil);
 }
 + (NSDictionary *)executionBackendStatus {
     return @{@"compiled":@(self.jitCompiledIn),@"mode":self.executionMode,@"active":LRJITActive?@"jit":@"interpreter",@"detail":LRJITDetail?:@"",@"debugger":@(self.debuggerAttached),@"txm":@(self.requiresPreparedJITRegion)};
@@ -1455,11 +1581,34 @@ static NSArray<NSString *> *LRLoginCommand(NSString *name, NSError **error) {
         if (error) *error = lrError(ENOENT, @"The selected Linux account no longer exists or does not have a login shell.");
         return nil;
     }
-    NSString *su = LRAccountTool(@[@"/bin/su", @"/usr/bin/su"]);
+    NSString *su = LRAccountTool(@[@"/bin/su", @"/usr/bin/su", @"/run/wrappers/bin/su", @"/run/current-system/sw/bin/su"]);
     if (!su) { if (error) *error = lrError(ENOENT, @"Install the distribution's su/login tools first."); return nil; }
     // Guest su implements UID/GID, supplementary groups, HOME, USER, LOGNAME,
     // login directory and shell. Root parent is retained for administration.
     return @[su, @"-l", name];
+}
+// NixOS has no /bin/login and no FHS shell before activation: a root
+// terminal starts NixOS's own bash from the store (the one /sbin/init names,
+// present from the image itself), waits until first-start activation has
+// finished, then runs a login shell from the system profile. Read only.
++ (nullable NSArray<NSString *> *)nixosRootShellCommand {
+    NSURL *root=[self rootURL:self.activeRootName];
+    NSString *stage2=[NSString stringWithContentsOfURL:[root URLByAppendingPathComponent:@"data/sbin/init"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *bash=nil,*system=nil;
+    for(NSString *line in [stage2 componentsSeparatedByString:@"\n"]){
+        if(!bash&&[line hasPrefix:@"#! /nix/store/"])bash=[[line substringFromIndex:3] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if(!bash&&[line hasPrefix:@"#!/nix/store/"])bash=[[line substringFromIndex:2] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if(!system&&[line hasPrefix:@"systemConfig=/nix/store/"])system=[line substringFromIndex:@"systemConfig=".length];
+    }
+    NSCharacterSet *unsafe=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._+-"] invertedSet];
+    if(!bash.length||!system.length||[bash rangeOfCharacterFromSet:unsafe].location!=NSNotFound||[system rangeOfCharacterFromSet:unsafe].location!=NSNotFound)return nil;
+    NSString *script=[NSString stringWithFormat:@"PATH=%@/sw/bin; i=0\n"
+        "while [ ! -e /var/lib/linuxrunner/initialized ] || [ ! -e /run/current-system ]; do\n"
+        "  [ $i = 3 ] && echo 'Waiting for NixOS to finish starting (first start sets up the system)...'\n"
+        "  [ $i -ge 900 ] && { echo 'NixOS did not finish starting; see /var/log/linuxrunner-initialize.log'; break; }\n"
+        "  sleep 0.2; i=$((i+1))\ndone\n"
+        "cd /root 2>/dev/null; exec /run/current-system/sw/bin/bash -l 2>/dev/null || exec %@/sw/bin/bash -l\n",system,system];
+    return @[bash,@"-c",script];
 }
 + (NSArray *)defaultLinuxLoginCommand:(NSError **)error {
     NSString *name = self.defaultLinuxUser;
@@ -1471,29 +1620,32 @@ static NSArray<NSString *> *LRLoginCommand(NSString *name, NSError **error) {
     return command ? [self terminalForCommand:command directory:@"/"] : nil;
 }
 + (TerminalViewController *)createLinuxUser:(NSString *)name error:(NSError **)error { return [self createLinuxUser:name administrator:NO error:error]; }
-+ (BOOL)canGrantAdministrator { return LRAccountTool(@[@"/usr/bin/sudo", @"/bin/sudo"]) != nil; }
++ (BOOL)canGrantAdministrator { return LRAccountTool(@[@"/usr/bin/sudo", @"/bin/sudo", @"/run/wrappers/bin/sudo"]) != nil; }
 + (TerminalViewController *)createLinuxUser:(NSString *)name administrator:(BOOL)administrator error:(NSError **)error {
     if (!lr_linux_account_name_valid(name.UTF8String) || [name isEqual:@"root"]) {
         if (error) *error=lrError(EINVAL, @"Use 1–32 lowercase ASCII letters, digits, underscores or hyphens, starting with a letter or underscore."); return nil;
     }
     // Use getent semantics inside the real account tool too: its own database
     // locking and duplicate-name checks are authoritative, not this UI list.
-    NSString *passwd=LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd"]);
+    NSString *passwd=LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd", @"/run/wrappers/bin/passwd", @"/run/current-system/sw/bin/passwd"]);
     // shadow's useradd on glibc distributions (Debian, Arch Linux ARM); BusyBox adduser on Alpine.
-    NSString *create=LRAccountTool(self.activeEnvironmentIsDebian || self.activeEnvironmentIsArch || self.activeEnvironmentIsFedora || self.activeEnvironmentIsSteamOS ? @[@"/usr/sbin/useradd", @"/usr/bin/useradd"] : @[@"/usr/sbin/adduser", @"/sbin/adduser", @"/usr/bin/adduser", @"/bin/adduser"]);
+    NSString *create=LRAccountTool(self.activeEnvironmentIsDebian || self.activeEnvironmentIsArch || self.activeEnvironmentIsFedora || self.activeEnvironmentIsSteamOS ? @[@"/usr/sbin/useradd", @"/usr/bin/useradd"] : [[LRRuntimeBridge activeDistributionID] isEqual:@"nixos"] ? @[@"/run/current-system/sw/bin/useradd"] : @[@"/usr/sbin/adduser", @"/sbin/adduser", @"/usr/bin/adduser", @"/bin/adduser"]);
     if (!passwd || !create) { if(error)*error=lrError(ENOENT, @"Account tools are not installed yet. Use Create Account in Linux Users; it installs them automatically."); return nil; }
     // Administrator: the distribution's sudo group (sudo on Debian, wheel on
     // Alpine); sudo then asks for the user's own password.
     NSString *grant=@"";
     if (administrator) {
         if (!self.canGrantAdministrator) { if(error)*error=lrError(ENOENT, @"sudo is not installed in this environment; install it first, or create the user without administrator access."); return nil; }
-        grant=self.activeEnvironmentIsDebian ? @" && { getent group sudo >/dev/null || groupadd --system sudo; } && usermod -aG sudo -- \"$1\"" :
+        grant=[[self activeDistributionID] isEqual:@"nixos"] ? @" && usermod -aG wheel -- \"$1\"" :   // NixOS: wheel, allowed by its own sudo configuration
+              self.activeEnvironmentIsDebian ? @" && { getent group sudo >/dev/null || groupadd --system sudo; } && usermod -aG sudo -- \"$1\"" :
             (self.activeEnvironmentIsArch || self.activeEnvironmentIsFedora || self.activeEnvironmentIsSteamOS) ? @" && { getent group wheel >/dev/null || groupadd --system wheel; } && usermod -aG wheel -- \"$1\""
              " && { [ -e /etc/sudoers.d/linuxrunner-wheel ] || { mkdir -p /etc/sudoers.d && printf '%%wheel ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/linuxrunner-wheel && chmod 0440 /etc/sudoers.d/linuxrunner-wheel; }; }" :
             @" && { getent group wheel >/dev/null || addgroup -S wheel; } && addgroup \"$1\" wheel"
              " && { [ -e /etc/sudoers.d/linuxrunner-wheel ] || { mkdir -p /etc/sudoers.d && printf '%%wheel ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/linuxrunner-wheel && chmod 0440 /etc/sudoers.d/linuxrunner-wheel; }; }";
     }
-    NSString *script=[NSString stringWithFormat:self.activeEnvironmentIsDebian || self.activeEnvironmentIsArch || self.activeEnvironmentIsFedora || self.activeEnvironmentIsSteamOS ?
+    BOOL nixos=[[self activeDistributionID] isEqual:@"nixos"];   // shadow tools; bash in the system profile
+    NSString *script=[NSString stringWithFormat:nixos ? @"\"$2\" --create-home --shell /run/current-system/sw/bin/bash -- \"$1\"%@ && exec \"$3\" \"$1\"" :
+        self.activeEnvironmentIsDebian || self.activeEnvironmentIsArch || self.activeEnvironmentIsFedora || self.activeEnvironmentIsSteamOS ?
         @"\"$2\" --create-home --shell /bin/bash -- \"$1\"%@ && exec \"$3\" \"$1\"" :
         @"\"$2\" -D -h \"/home/$1\" -s /bin/sh \"$1\"%@ && exec \"$3\" \"$1\"", grant];
     return [self terminalForCommand:@[@"/bin/sh", @"-c", script, @"linuxrunner-create-user", name, create, passwd] directory:@"/"];
@@ -1517,7 +1669,7 @@ static NSData *LRReadGuestFile(NSString *path, size_t limit) {
     return data;
 }
 + (BOOL)accountToolsPresent {
-    return LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd"]) && LRAccountTool(@[@"/usr/sbin/chpasswd", @"/sbin/chpasswd", @"/usr/bin/chpasswd", @"/bin/chpasswd"]) &&
+    return LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd", @"/run/wrappers/bin/passwd", @"/run/current-system/sw/bin/passwd"]) && LRAccountTool(@[@"/usr/sbin/chpasswd", @"/sbin/chpasswd", @"/usr/bin/chpasswd", @"/bin/chpasswd"]) &&
         LRAccountTool(@[@"/usr/sbin/useradd", @"/usr/sbin/adduser", @"/sbin/adduser", @"/usr/bin/adduser", @"/bin/adduser"]);
 }
 static void LRWaitForProcess(TerminalViewController *process, NSTimeInterval timeout, void (^done)(BOOL ended)) {
@@ -1703,6 +1855,18 @@ static void LRWaitForProcess(TerminalViewController *process, NSTimeInterval tim
     }
     return status;
 }
++ (NSString *)modesLog:(NSString *)mode {
+    NSError *error = nil; NSURL *support = [LRGUIViewController prepareSupport:&error];
+    NSString *text = support ? [NSString stringWithContentsOfURL:[support URLByAppendingPathComponent:@"modes.log"] encoding:NSUTF8StringEncoding error:nil] : nil;
+    // modes.sh writes "== <mode>" followed by the last lines of its log.
+    NSMutableArray *lines = [NSMutableArray array]; BOOL inside = NO;
+    for (NSString *line in [text ?: @"" componentsSeparatedByString:@"\n"]) {
+        if ([line hasPrefix:@"== "]) { inside = [[line substringFromIndex:3] isEqualToString:mode]; continue; }
+        if (inside) [lines addObject:line];
+    }
+    NSString *section = [[lines componentsJoinedByString:@"\n"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return section.length ? [self redactDiagnosticText:section application:YES] : @"No log yet. Start the service, then look here again.";
+}
 + (NSString *)desktopSessionPassword {
     NSError *error = nil; NSURL *support = [LRGUIViewController prepareSupport:&error];
     NSString *port = [self modesStatus][@"desktop.vnc_port"]; if (!support || !port.length) return nil;
@@ -1886,7 +2050,7 @@ static NSCountedSet<NSString *> *LRAwakeSet;
 }
 + (TerminalViewController *)changeLinuxPassword:(NSString *)name error:(NSError **)error {
     if (!LRLoginAccount(name)) { if(error)*error=lrError(ENOENT,@"Refresh the account list first."); return nil; }
-    NSString *passwd=LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd"]);
+    NSString *passwd=LRAccountTool(@[@"/usr/bin/passwd", @"/bin/passwd", @"/run/wrappers/bin/passwd", @"/run/current-system/sw/bin/passwd"]);
     if (!passwd) { if(error)*error=lrError(ENOENT,@"The guest passwd program is not installed."); return nil; }
     return [self terminalForCommand:@[passwd,name] directory:@"/"];
 }

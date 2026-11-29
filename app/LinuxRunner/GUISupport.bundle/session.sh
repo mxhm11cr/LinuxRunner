@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 set -eu
 # Arguments identify an app-owned session directory, not arbitrary commands.
 cd "$(dirname "$0")"
@@ -104,7 +105,7 @@ if [ "$(id -u)" = 0 ] && [ "$guest_user" != root ]; then
         rm -f /dev/dri/card0 /dev/dri/renderD128 /dev/dri/card1 /dev/dri/renderD129
     fi
     if [ "$mode" = desktop ] && [ "$kms_desktop" = plasma ] && ! { command -v startplasma-x11 >/dev/null && command -v kwin_x11 >/dev/null; }; then
-        case "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" in arch|archarm|fedora)
+        case "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" in arch|archarm|manjaro-arm|manjaro|fedora)
             /bin/sh ./prepare-plasma-bridge.sh || { echo 'GUI_SESSION: Plasma bridge build failed; install Plasma support'; exit 7; }
             # The virtual KWin backend needs a render node and anonymous
             # dma-buf export, without acquiring a physical seat or display.
@@ -179,7 +180,7 @@ done
 # Current Arch/Fedora Plasma no longer provides an X11 session. Dispatch before
 # Xvfb/transport startup so one managed desktop owns the existing viewer port.
 if [ "$mode" = desktop ] && [ "$(cat "$session/desktop-environment" 2>/dev/null || true)" = plasma ] && ! { command -v startplasma-x11 >/dev/null && command -v kwin_x11 >/dev/null; }; then
-    case "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" in arch|archarm|fedora)
+    case "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" in arch|archarm|manjaro-arm|manjaro|fedora)
         exec /bin/sh ./plasma-session.sh "$session";;
     esac
 fi
@@ -259,7 +260,7 @@ export DISPLAY=:$display
 # software rendering, independent of optional Metal framebuffer presentation.
 distro=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
 [ "$distro" != kali ] || distro=debian # Debian-based: same Mesa/GLX packages
-case "$distro" in pop|zorin) distro=ubuntu;; esac # Ubuntu-based flavors behave exactly as Ubuntu
+case "$distro" in pop|zorin) distro=ubuntu;; manjaro-arm|manjaro) distro=archarm;; esac # Ubuntu-based flavors behave exactly as Ubuntu
 if [ "$distro" = steamos ]; then
     # Breeze's QWidget painter crashed in the supplied image. Fusion keeps
     # both direct children and D-Bus-activated Qt applications on one style.
@@ -269,8 +270,19 @@ fi
 # LR_GUI_GPU_MODE (command.sh) takes precedence for that application.
 gpu_mode=mesa
 [ ! -f "$session/gpu-mode" ] || gpu_mode=$(cat "$session/gpu-mode")
-case "$gpu_mode" in mesa|mesa-metal-resident|mesa-metal-verify) ;; *) gpu_mode=mesa;; esac
+case "$gpu_mode" in mesa|mesa-metal-resident|mesa-metal-verify|zink) ;; *) gpu_mode=mesa;; esac
 export LR_GUI_GPU_MODE="$gpu_mode" LR_GUI_SESSION_DIR="$session"
+# Vulkan (Venus, Settings › Graphics, experimental): the virtio-gpu render node
+# that Vulkan and Zink open, kept only while the device answers.
+vulkan=off
+[ ! -f "$session/vulkan" ] || vulkan=$(cat "$session/vulkan")
+if [ "$vulkan" = venus ]; then
+    mkdir -p /dev/dri
+    [ -c /dev/dri/renderD129 ] || mknod -m 666 /dev/dri/renderD129 c 226 129
+    if (exec 3<>/dev/dri/renderD129) 2>/dev/null; then chmod 666 /dev/dri/renderD129
+    else rm -f /dev/dri/renderD129; vulkan=off; fi
+else vulkan=off; fi
+export LR_GUI_VULKAN="$vulkan"
 # Desktop environment chosen in Settings › Desktop (desktop mode): linuxrunner or plasma (experimental).
 desktop_environment=linuxrunner
 [ ! -f "$session/desktop-environment" ] || desktop_environment=$(cat "$session/desktop-environment")
@@ -296,7 +308,7 @@ xorg_gpu=$steamos_gpu
 [ "$native_xorg" != 1 ] || xorg_gpu=1
 [ "$steamos_gpu" != 1 ] || xorg_binary=/usr/lib/Xorg
 glx_mode=off
-case "$distro" in debian|arch|archarm) glx_mode=software;; esac
+case "$distro" in debian|arch|archarm|manjaro-arm|manjaro) glx_mode=software;; esac
 [ ! -f "$session/glx-mode" ] || glx_mode=$(cat "$session/glx-mode")
 case "$glx_mode" in
  off) glx_switch=-extension;;
@@ -339,6 +351,18 @@ fi
 if [ "$native_xorg" = 1 ]; then
     unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
     export LR_GUI_NATIVE_VIRGL=1
+    # The desktop's virgl driver offers OpenGL 2.1; programs that need an
+    # OpenGL 4.x core profile (Blender) start through gl-core-launch.sh (the
+    # Metal bridge's OpenGL 4.5) from a launcher first in this desktop's PATH.
+    if mkdir -p "$session/gl-core-bin" 2>/dev/null; then
+        for lr_gl_app in blender; do
+            printf '#!/bin/sh\nexec /bin/sh "${LR_GUI_SUPPORT:-%s}/gl-core-launch.sh" %s "$@"\n' "$PWD" "$lr_gl_app" > "$session/gl-core-bin/$lr_gl_app" &&
+                chmod 755 "$session/gl-core-bin/$lr_gl_app"
+        done
+        chmod 755 "$session/gl-core-bin"
+        export PATH="$session/gl-core-bin:$PATH" LR_GUI_SUPPORT="$PWD" LR_GUI_GPU_STATS="$session/gpu-stats"
+        echo 'GUI_GRAPHICS: OpenGL 4.x programs (blender) use the Metal bridge on this GPU desktop'
+    fi
 fi
 steamos_software_fallback() {
     steamos_gpu=0; xorg_gpu=0
@@ -450,11 +474,12 @@ if [ "$mode" != desktop ]; then
 # Session-wide focus policy for all X11 clients; no app-name/key special cases.
 ./focus-manager "$session/stop" > "$session/focus.log" 2>&1 & wpid=$!
 i=0
-# Up to 15 s: the focus manager retries while Xvfb starts listening.
+# Up to 60 s: the focus manager retries while Xvfb starts listening (15 s
+# timed out on a loaded Mac fixture; a busy phone can be as slow).
 while ! grep -q 'FOCUS: ready' "$session/focus.log"; do
     kill -0 "$wpid" 2>/dev/null || { echo 'GUI_SESSION: focus manager failed'; cat "$session/focus.log"; exit 6; }
     [ ! -f "$session/stop" ] || exit 0
-    i=$((i+1)); [ "$i" -lt 300 ] || { echo 'GUI_SESSION: focus manager timeout'; exit 6; }; sleep .05
+    i=$((i+1)); [ "$i" -lt 1200 ] || { echo 'GUI_SESSION: focus manager timeout'; exit 6; }; sleep .05
 done
 fi
 if [ "$observer_ready" = yes ]; then

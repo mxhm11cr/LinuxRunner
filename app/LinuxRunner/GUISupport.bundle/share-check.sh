@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 # Linux side of Settings › Files › Shared iPhone Folders › Check Access, run as
 # the default Linux user. Usage: share-check.sh MOUNTPOINT OUTPUT TOKEN
 # Each step prints key=ok or key=failed <first error line>. The renamed file

@@ -99,6 +99,13 @@ static void ios_handle_exit(struct task *task, int code) {
     });
 }
 
+#ifdef LINUXRUNNER
+// Guest init exited and the system halted: keep the app (recovery UI).
+static void ios_handle_halt(int status) {
+    [LRRuntimeBridge runtimeHaltedWithStatus:status];
+}
+#endif
+
 static void ios_handle_die(const char *msg) {
     NSString *message = [NSString stringWithFormat:@"%s: %s", __func__, msg];
     iSHExceptionHandler([[NSException alloc] initWithName:NSGenericException reason:message userInfo:nil]);
@@ -278,6 +285,9 @@ static int bootError;
     [self configureDns];
     
     exit_hook = ios_handle_exit;
+#ifdef LINUXRUNNER
+    halt_hook = ios_handle_halt;
+#endif
     die_handler = ios_handle_die;
 #if !TARGET_OS_SIMULATOR
     // Host backing paths for guest AF_UNIX sockets (X11, D-Bus, ...) must fit
@@ -313,16 +323,22 @@ static int bootError;
     BOOL kali = [LRRuntimeBridge activeEnvironmentIsKali];
     BOOL ubuntu = [LRRuntimeBridge activeEnvironmentIsUbuntu];
     BOOL voidLinux = [LRRuntimeBridge activeEnvironmentIsVoid];
+    NSString *distributionID = [LRRuntimeBridge activeDistributionID];
+    BOOL suse = [distributionID isEqual:@"opensuse"];
+    BOOL nixos = [distributionID isEqual:@"nixos"];
+    BOOL manjaro = [distributionID isEqual:@"manjaro"];
+    BOOL gentoo = [distributionID isEqual:@"gentoo"];
     if (!kali && ([LRRuntimeBridge activeEnvironmentIsDebian] || [LRRuntimeBridge activeEnvironmentIsArch] || [LRRuntimeBridge activeEnvironmentIsSteamOS])) command = @[@"/bin/sh", @"/usr/lib/linuxrunner/init.sh"];
-    if ([LRRuntimeBridge activeEnvironmentIsFedora] || kali || ubuntu || voidLinux) {
+    if ([LRRuntimeBridge activeEnvironmentIsFedora] || kali || ubuntu || voidLinux || suse || nixos || manjaro || gentoo) {
         // The official Fedora, Kali and Ubuntu userspaces are not booted with
         // their normal init system here. Run
         // only LinuxRunner's bundled first-start validator and a userspace PID 1.
         // Do not copy host files into fakefs behind its metadata database.
         NSURL *support = [NSBundle.mainBundle URLForResource:@"GUISupport" withExtension:@"bundle"];
-        NSString *initializerName = kali ? @"initialize-kali.sh" : ubuntu ? @"initialize-ubuntu.sh" : voidLinux ? @"initialize-void.sh" : @"initialize-fedora.sh";
+        NSString *initializerName = kali ? @"initialize-kali.sh" : ubuntu ? @"initialize-ubuntu.sh" : voidLinux ? @"initialize-void.sh"
+            : suse ? @"initialize-opensuse.sh" : nixos ? @"initialize-nixos.sh" : manjaro ? @"initialize-manjaro.sh" : gentoo ? @"initialize-gentoo.sh" : @"initialize-fedora.sh";
         NSString *initializer = support ? [NSString stringWithContentsOfURL:[support URLByAppendingPathComponent:initializerName] encoding:NSUTF8StringEncoding error:nil] : nil;
-        if (!initializer.length || initializer.length > 4000) {
+        if (!initializer.length || initializer.length > 32768) {   // bounded; argv is sized to the command (no 4 KB cut)
             LRBootEvent("Distribution initializer resource missing or invalid");
             return _EINVAL;
         }
@@ -332,6 +348,26 @@ static int bootError;
         NSString *flavorMarker = ([flavor isEqual:@"pop"] || [flavor isEqual:@"zorin"]) ? [NSString stringWithFormat:@"mkdir -p /var/lib/linuxrunner && printf '%%s\\n' %@ > /var/lib/linuxrunner/flavor\n", flavor] : @"";
         NSString *script = [NSString stringWithFormat:@"mkdir -p /var/log || exit 1\n%@(\n%@\n) >>/var/log/linuxrunner-initialize.log 2>&1\nwhile :; do sleep 3600; done\n", flavorMarker, initializer];
         command = @[@"/bin/sh", @"-c", script];
+        if (nixos) {
+            // NixOS has no /bin/sh before its activation: use the bash and the
+            // system closure its own stage-2 script (/sbin/init) names. Read
+            // only; nothing is written behind fakefs's metadata.
+            NSURL *rootURL = [Roots.instance rootUrl:Roots.instance.defaultRoot];
+            NSString *stage2 = [NSString stringWithContentsOfURL:[rootURL URLByAppendingPathComponent:@"data/sbin/init"] encoding:NSUTF8StringEncoding error:nil];
+            NSString *bash = nil, *system = nil;
+            for (NSString *line in [stage2 componentsSeparatedByString:@"\n"]) {
+                if (!bash && [line hasPrefix:@"#! /nix/store/"]) bash = [[line substringFromIndex:3] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if (!bash && [line hasPrefix:@"#!/nix/store/"]) bash = [[line substringFromIndex:2] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if (!system && [line hasPrefix:@"systemConfig=/nix/store/"]) system = [line substringFromIndex:@"systemConfig=".length];
+            }
+            NSCharacterSet *unsafe = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._+-"] invertedSet];
+            if (!bash.length || !system.length || [bash rangeOfCharacterFromSet:unsafe].location != NSNotFound || [system rangeOfCharacterFromSet:unsafe].location != NSNotFound) {
+                LRBootEvent("NixOS stage-2 script not found or not understood");
+                return _EINVAL;
+            }
+            NSString *nixScript = [NSString stringWithFormat:@"export LR_NIXOS_SYSTEM=%@ PATH=%@/sw/bin\nmkdir -p /var/log\n(\n%@\n) >>/var/log/linuxrunner-initialize.log 2>&1\nwhile :; do sleep 3600; done\n", system, system, initializer];
+            command = @[bash, @"-c", nixScript];
+        }
     }
 #endif
     if (command.count == 0) {
@@ -339,8 +375,8 @@ static int bootError;
         return _EINVAL;
     }
     NSLog(@"booting guest init with command: %@", [command componentsJoinedByString:@" "]);
-    char argv[4096];
-    [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
+    NSData *argumentBlock = [Terminal argumentBlockForCommand:command];
+    const char *argv = argumentBlock.bytes;
     const char *envp =
         "TERM=xterm-256color\0"
         "HOME=/root\0"
@@ -511,6 +547,7 @@ static void configureGuestHostAlias(void) {
 
 #ifdef LINUXRUNNER
     LRBootEvent("application delegate initialized");
+    [LRRuntimeBridge prepareRecoveryAtLaunch];
     if (![LRRuntimeBridge autoStart]) { LRBootEvent("runtime auto start OFF: native workspace available before boot"); return YES; }
     [self startLinuxRuntime];
 #else
@@ -562,6 +599,9 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     dispatch_async(dispatch_get_main_queue(), ^{
         id runner = [NSClassFromString(@"LRBackgroundRunner") valueForKey:@"shared"];
         if ([runner respondsToSelector:@selector(restore)]) [runner performSelector:@selector(restore)];
+        // Settings > Modes > Server Mode (Swift): screen awake, screensaver, services restarted.
+        id server = [NSClassFromString(@"LRServerMode") valueForKey:@"shared"];
+        if ([server respondsToSelector:@selector(restore)]) [server performSelector:@selector(restore)];
     });
 
 #if !ISH_LINUX

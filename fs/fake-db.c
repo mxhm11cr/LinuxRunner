@@ -1,4 +1,6 @@
 #include <fcntl.h>
+#include <pthread.h>
+#include <time.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,19 +283,119 @@ static void cache_check_external_writes(struct fakefs_db *fs) {
 void db_begin_read(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
     cache_check_external_writes(fs);
-    fs->read_pending = true;   // BEGIN is issued only if a query misses the caches
+    // BEGIN is issued only if a query misses the caches; inside an open
+    // write batch the queries simply run in it.
+    fs->read_pending = !fs->batch_open;
     fs->in_txn = false;
 }
+// ---- group commit ---------------------------------------------------------
+// Unpacking a package creates, chowns, chmods and stamps every file: one
+// transaction per call rewrote the same index pages into the WAL for each
+// of them. Write operations now share one transaction (each in a savepoint,
+// so a failing operation still rolls back alone), committed after
+// FAKEFS_BATCH_OPS operations or FAKEFS_BATCH_NS, by a flusher thread when
+// idle, and on fsync/syncfs, unmount and exit. A killed process can lose at
+// most that window of metadata, like a page cache without fsync.
+// LINUXRUNNER_FAKEFS_BATCH=0 restores one transaction per operation.
+#define FAKEFS_BATCH_OPS 128
+#define FAKEFS_BATCH_NS 25000000ull
+#define FAKEFS_MAX_BATCHED 16
+static struct fakefs_db *batched[FAKEFS_MAX_BATCHED];
+static pthread_mutex_t batched_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t mono_ns(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t) t.tv_sec * 1000000000ull + (uint64_t) t.tv_nsec;
+}
+// Caller holds fs->lock.
+static void batch_commit_locked(struct fakefs_db *fs) {
+    if (!fs->batch_open) return;
+    db_exec_reset(fs, fs->stmt.commit);
+    fs->batch_open = false; fs->batch_ops = 0;
+}
+static void *batch_flusher(void *unused) {
+    (void) unused;
+    for (;;) {
+        struct timespec nap = {0, (long) (FAKEFS_BATCH_NS / 2)};
+        nanosleep(&nap, NULL);
+        pthread_mutex_lock(&batched_lock);
+        for (int i = 0; i < FAKEFS_MAX_BATCHED; i++) {
+            struct fakefs_db *fs = batched[i];
+            if (!fs || !fs->batch_open) continue;   // racy peek; rechecked under the lock
+            sqlite3_mutex_enter(fs->lock);
+            if (fs->batch_open && !fs->op_write && mono_ns() - fs->batch_start_ns >= FAKEFS_BATCH_NS)
+                batch_commit_locked(fs);
+            sqlite3_mutex_leave(fs->lock);
+        }
+        pthread_mutex_unlock(&batched_lock);
+    }
+    return NULL;
+}
+void fakefs_db_flush_all(void) {
+    pthread_mutex_lock(&batched_lock);
+    for (int i = 0; i < FAKEFS_MAX_BATCHED; i++) {
+        struct fakefs_db *fs = batched[i];
+        if (!fs) continue;
+        sqlite3_mutex_enter(fs->lock);
+        if (!fs->op_write) batch_commit_locked(fs);
+        sqlite3_mutex_leave(fs->lock);
+    }
+    pthread_mutex_unlock(&batched_lock);
+}
+static void batch_flush_at_exit(void) { fakefs_db_flush_all(); }
+static void batch_register(struct fakefs_db *fs) {
+    const char *v = getenv("LINUXRUNNER_FAKEFS_BATCH");
+    if (v && !strcmp(v, "0")) return;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    static bool started;
+    pthread_mutex_lock(&batched_lock);
+    for (int i = 0; i < FAKEFS_MAX_BATCHED; i++) {
+        if (batched[i]) continue;
+        batched[i] = fs; fs->batching = true;
+        break;
+    }
+    pthread_mutex_unlock(&batched_lock);
+    if (!fs->batching) return;
+    if (!started) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, batch_flusher, NULL) == 0) { pthread_detach(t); started = true; atexit(batch_flush_at_exit); }
+        else { pthread_mutex_lock(&batched_lock); for (int i = 0; i < FAKEFS_MAX_BATCHED; i++) if (batched[i] == fs) batched[i] = NULL; fs->batching = false; pthread_mutex_unlock(&batched_lock); }
+    }
+    (void) once;
+}
+static void batch_unregister(struct fakefs_db *fs) {
+    pthread_mutex_lock(&batched_lock);
+    for (int i = 0; i < FAKEFS_MAX_BATCHED; i++) if (batched[i] == fs) batched[i] = NULL;
+    pthread_mutex_unlock(&batched_lock);
+    if (fs->lock) { sqlite3_mutex_enter(fs->lock); batch_commit_locked(fs); sqlite3_mutex_leave(fs->lock); }
+    fs->batching = false;
+}
+
 void db_begin_write(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
     cache_check_external_writes(fs);
     fs->read_pending = false;
-    db_exec_reset(fs, fs->stmt.begin_immediate);
-    fs->in_txn = true;
+    if (fs->batching) {
+        if (!fs->batch_open) {
+            db_exec_reset(fs, fs->stmt.begin_immediate);
+            fs->batch_open = true; fs->batch_ops = 0; fs->batch_start_ns = mono_ns();
+        }
+        db_exec_reset(fs, fs->sp_begin);
+        fs->op_write = true;
+        fs->in_txn = false;   // reads below run inside the batch: no BEGIN, no COMMIT at db_end
+    } else {
+        db_exec_reset(fs, fs->stmt.begin_immediate);
+        fs->in_txn = true;
+    }
     fs->generation++;
 }
 static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
-    if (fs->in_txn) db_exec_reset(fs, end);
+    if (fs->op_write) {
+        fs->op_write = false;
+        if (end == fs->stmt.rollback) db_exec_reset(fs, fs->sp_rollback);
+        db_exec_reset(fs, fs->sp_release);
+        if (++fs->batch_ops >= FAKEFS_BATCH_OPS || mono_ns() - fs->batch_start_ns >= FAKEFS_BATCH_NS)
+            batch_commit_locked(fs);
+    } else if (fs->in_txn) db_exec_reset(fs, end);
     fs->in_txn = false;
     fs->read_pending = false;
     sqlite3_mutex_leave(fs->lock);
@@ -454,6 +556,10 @@ extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->read_pending = fs->in_txn = false;
+    // Group-commit state is read by the first db_begin_*: start with no batch.
+    fs->batching = fs->batch_open = fs->op_write = false;
+    fs->batch_ops = 0; fs->batch_start_ns = 0;
+    fs->sp_begin = fs->sp_release = fs->sp_rollback = NULL;
     fs->generation = 1;
     fs->path_cache = NULL; fs->inode_cache = NULL;
     fs->cache_hits = fs->cache_misses = 0;
@@ -480,7 +586,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     // N18: Apple-friendly sqlite tuning. The fakefs db is read-mostly
     // during normal use (writes happen for chmod / chown / mknod / new
     // files). N17 signpost data showed 78K db_exec calls totaling
-    // 122ms = 8% of npm --version user CPU. Three knobs help on macOS:
+    // 122ms = 8% of npm --version user CPU. These knobs help on macOS:
     //
     //  - PRAGMA mmap_size: lets sqlite read pages directly through
     //    mmap instead of read() syscalls. The OS's unified buffer
@@ -496,6 +602,13 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
         "pragma cache_size=-65536",     // 64 MB in-process page cache
         "pragma synchronous=NORMAL",
         "pragma temp_store=MEMORY",
+        // Checkpoint every 64 MB of WAL instead of SQLite's 4 MB default.
+        // Each checkpoint ends in a full flush (F_FULLFSYNC on Apple
+        // systems); extracting many small files (package installs, an
+        // ebuild tree) commits once per file and spent ~70% of its time in
+        // those flushes (Mac fixture sample). Durability is unchanged: WAL
+        // with synchronous=NORMAL, checkpoints still flush, only less often.
+        "pragma wal_autocheckpoint=16384",
     };
     for (size_t ti = 0; ti < sizeof(tuning)/sizeof(tuning[0]); ti++) {
         // Tuning pragmas are best-effort: a failure here only loses a perf knob,
@@ -557,6 +670,10 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(begin_immediate, "begin immediate");
     PREPARE_OR_FAIL(commit, "commit");
     PREPARE_OR_FAIL(rollback, "rollback");
+    if (sqlite3_prepare_v2(fs->db, "savepoint lr_op", -1, &fs->sp_begin, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(fs->db, "release lr_op", -1, &fs->sp_release, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(fs->db, "rollback to lr_op", -1, &fs->sp_rollback, NULL) == SQLITE_OK)
+        batch_register(fs);
     PREPARE_OR_FAIL(path_get_inode, "select inode from paths where path = ?");
     PREPARE_OR_FAIL(path_read_stat, "select inode, stat from stats natural join paths where path = ?");
     PREPARE_OR_FAIL(path_create_stat, "insert into stats (stat) values (?)");
@@ -592,7 +709,9 @@ int fake_db_deinit(struct fakefs_db *fs) {
     fs->db_fd = fs->wal_fd = -1;
     free(fs->db_path); fs->db_path = NULL;
     if (fs->shm_header) { munmap((void *) fs->shm_header, 136); fs->shm_header = NULL; }
+    batch_unregister(fs);
     if (fs->db) {
+        sqlite3_finalize(fs->sp_begin); sqlite3_finalize(fs->sp_release); sqlite3_finalize(fs->sp_rollback);
         sqlite3_finalize(fs->stmt.begin_deferred);
         sqlite3_finalize(fs->stmt.begin_immediate);
         sqlite3_finalize(fs->stmt.commit);

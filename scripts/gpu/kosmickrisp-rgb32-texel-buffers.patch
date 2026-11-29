@@ -1,0 +1,244 @@
+From 52e5d547314e66c926be3eb799231cde30302b62 Mon Sep 17 00:00:00 2001
+From: LinuxRunner <mxhm11cr@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 17:11:06 +0100
+Subject: [PATCH] kosmickrisp: RGB32 uniform texel buffers on every GPU family
+
+Metal has no 96-bit pixel format: an RGB32 buffer view is an R32 texture
+buffer three times as wide, flagged in a 16-byte texel buffer descriptor;
+shaders fetch three texels (and divide the size by three) when the flag
+is set. Unlocks GL_ARB_texture_buffer_object_rgb32 (GL 4.0) for Zink.
+
+---
+ src/kosmickrisp/vulkan/kk_buffer_view.c       | 32 +++++++++-
+ src/kosmickrisp/vulkan/kk_buffer_view.h       |  2 +
+ src/kosmickrisp/vulkan/kk_descriptor_set.c    |  3 +-
+ .../vulkan/kk_descriptor_set_layout.c         |  3 +
+ src/kosmickrisp/vulkan/kk_descriptor_types.h  | 11 ++++
+ .../vulkan/kk_nir_lower_descriptors.c         | 63 +++++++++++++++++++
+ 6 files changed, 112 insertions(+), 2 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index a25e703..8f4305f 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -20,6 +20,22 @@
+ 
+ #include "vk_format.h"
+ 
++/* The R32 format emulating a 96-bit RGB32 texel buffer view */
++static enum pipe_format
++kk_rgb32_texel_format(enum pipe_format format)
++{
++   switch (format) {
++   case PIPE_FORMAT_R32G32B32_FLOAT:
++      return PIPE_FORMAT_R32_FLOAT;
++   case PIPE_FORMAT_R32G32B32_UINT:
++      return PIPE_FORMAT_R32_UINT;
++   case PIPE_FORMAT_R32G32B32_SINT:
++      return PIPE_FORMAT_R32_SINT;
++   default:
++      return PIPE_FORMAT_NONE;
++   }
++}
++
+ VkFormatFeatureFlags2
+ kk_get_buffer_format_features(struct kk_physical_device *pdev,
+                               VkFormat vk_format)
+@@ -46,6 +62,10 @@ kk_get_buffer_format_features(struct kk_physical_device *pdev,
+          features |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+    }
+ 
++   /* RGB32 uniform texel buffers on every GPU family: emulated (read only) */
++   if (kk_rgb32_texel_format(p_format) != PIPE_FORMAT_NONE)
++      features |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
++
+    if (kk_vbo_supports_format(p_format))
+       features |= VK_FORMAT_FEATURE_2_VERTEX_BUFFER_BIT;
+ 
+@@ -64,6 +84,16 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+    enum pipe_format p_format = vk_format_to_pipe_format(view->vk.format);
++   uint32_t width_px = view->vk.elements;
++
++   /* RGB32 has no Metal pixel format: an R32 texture buffer over the same
++    * bytes, three texels per element (kk_nir_lower_descriptors fetches them). */
++   enum pipe_format r32 = kk_rgb32_texel_format(p_format);
++   if (r32 != PIPE_FORMAT_NONE) {
++      p_format = r32;
++      width_px *= 3u;
++      view->rgb32 = true;
++   }
+    const struct kk_va_format *supported_format = kk_get_va_format(p_format);
+ 
+    /* If we reached here, we support reading at least */
+@@ -77,7 +107,7 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+       usage |= MTL_TEXTURE_USAGE_SHADER_ATOMIC;
+ 
+    struct kk_image_layout layout = {
+-      .width_px = view->vk.elements,
++      .width_px = width_px,
+       .height_px = 1u,
+       .depth_px = 1u,
+       .layers = 1u,
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
+index 8a995ea..5e016f9 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.h
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.h
+@@ -23,6 +23,8 @@ struct kk_buffer_view {
+    struct vk_buffer_view vk;
+    mtl_texture *mtl_texel_buffer_handle;
+    uint64_t texel_buffer_gpu_id;
++   /* RGB32 view emulated by an R32 texture buffer of 3 * elements */
++   bool rgb32;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_buffer_view, vk.base, VkBufferView,
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+index c817d18..cd05f54 100644
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+@@ -229,7 +229,7 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+                        const VkBufferView bufferView, uint32_t binding,
+                        uint32_t elem)
+ {
+-   struct kk_storage_image_descriptor desc = {};
++   struct kk_texel_buffer_descriptor desc = {};
+    if (bufferView != VK_NULL_HANDLE) {
+       VK_FROM_HANDLE(kk_buffer_view, view, bufferView);
+ 
+@@ -237,6 +237,7 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+       assert(view->texel_buffer_gpu_id);
+ 
+       desc.image_gpu_resource_id = view->texel_buffer_gpu_id;
++      desc.rgb32 = view->rgb32;
+    }
+    write_desc(set, binding, elem, &desc, sizeof(desc));
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
+index 74f9d5e..552b2d2 100644
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
+@@ -44,6 +44,9 @@ kk_descriptor_stride_align_for_type(
+ 
+    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++      *stride = *alignment = sizeof(struct kk_texel_buffer_descriptor);
++      break;
++
+    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+       *stride = *alignment = sizeof(struct kk_storage_image_descriptor);
+       break;
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_types.h b/src/kosmickrisp/vulkan/kk_descriptor_types.h
+index 3c0f8b8..21a8c40 100644
+--- a/src/kosmickrisp/vulkan/kk_descriptor_types.h
++++ b/src/kosmickrisp/vulkan/kk_descriptor_types.h
+@@ -41,6 +41,17 @@ struct kk_storage_image_descriptor {
+ static_assert(sizeof(struct kk_storage_image_descriptor) == 8,
+               "kk_storage_image_descriptor has no holes");
+ 
++/* Uniform/storage texel buffers. RGB32 views (no Metal pixel format) are R32
++ * texture buffers three times as wide; shaders fetch three texels then. */
++struct kk_texel_buffer_descriptor {
++   uint64_t image_gpu_resource_id;
++   uint32_t rgb32;
++   uint32_t pad;
++};
++
++static_assert(sizeof(struct kk_texel_buffer_descriptor) == 16,
++              "kk_texel_buffer_descriptor has no holes");
++
+ /* This has to match nir_address_format_64bit_bounded_global */
+ struct kk_buffer_address {
+    uint64_t base_addr;
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+index c6168e4..5f404fa 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+@@ -10,6 +10,7 @@
+ #include "kk_descriptor_set.h"
+ #include "kk_descriptor_set_layout.h"
+ #include "kk_shader.h"
++#include <stdio.h>
+ #include "poly/geometry.h"
+ 
+ #include "kosmickrisp/compiler/nir_to_msl.h"
+@@ -469,6 +470,59 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
+    }
+ }
+ 
++/* RGB32 texel buffers are R32 texture buffers three times as wide (see
++ * kk_CreateBufferView): fetch three texels, size is a third. Branch on the
++ * descriptor's flag so other texel buffers keep a single fetch. */
++static void
++lower_rgb32_texel_buffer(nir_builder *b, nir_tex_instr *tex, nir_def *rgb32)
++{
++   b->cursor = nir_before_instr(&tex->instr);
++   nir_def *is_rgb32 = nir_ine_imm(b, rgb32, 0);
++
++   if (tex->op == nir_texop_txs) {
++      b->cursor = nir_after_instr(&tex->instr);
++      nir_def *third = nir_udiv_imm(b, &tex->def, 3);
++      nir_def *res = nir_bcsel(b, is_rgb32, third, &tex->def);
++      nir_def_rewrite_uses_after(&tex->def, res);
++      return;
++   }
++
++   int coord_idx = nir_tex_instr_src_index(tex, nir_tex_src_coord);
++   nir_def *coord = tex->src[coord_idx].src.ssa;
++   unsigned bit_size = tex->def.bit_size;
++
++   /* Select instead of branching: this runs inside an instruction pass,
++    * which must not add control flow. */
++   b->cursor = nir_after_instr(&tex->instr);
++   nir_def *c[3];
++   for (unsigned k = 0; k < 3; ++k) {
++      nir_def *index = nir_iadd_imm(b, nir_imul_imm(b, coord, 3), k);
++      nir_tex_instr *fetch = nir_tex_instr_create(b->shader, tex->num_srcs);
++      fetch->op = tex->op;
++      fetch->sampler_dim = tex->sampler_dim;
++      fetch->dest_type = tex->dest_type;
++      fetch->is_array = tex->is_array;
++      fetch->coord_components = tex->coord_components;
++      fetch->texture_index = tex->texture_index;
++      fetch->sampler_index = tex->sampler_index;
++      fetch->backend_flags = tex->backend_flags;
++      for (unsigned s = 0; s < tex->num_srcs; ++s) {
++         fetch->src[s] = nir_tex_src_for_ssa(
++            tex->src[s].src_type, (int)s == coord_idx ? index : tex->src[s].src.ssa);
++      }
++      nir_def_init(&fetch->instr, &fetch->def, tex->def.num_components, bit_size);
++      nir_builder_instr_insert(b, &fetch->instr);
++      c[k] = nir_channel(b, &fetch->def, 0);
++   }
++   nir_def *one = nir_alu_type_get_base_type(tex->dest_type) == nir_type_float
++                     ? nir_imm_floatN_t(b, 1.0, bit_size)
++                     : nir_imm_intN_t(b, 1, bit_size);
++   nir_def *rgb = nir_vec4(b, c[0], c[1], c[2], one);
++   rgb = nir_trim_vector(b, rgb, tex->def.num_components);
++   nir_def *res = nir_bcsel(b, is_rgb32, rgb, &tex->def);
++   nir_def_rewrite_uses_after(&tex->def, res);
++}
++
+ static bool
+ lower_tex(nir_builder *b, nir_tex_instr *tex,
+           const struct lower_descriptors_ctx *ctx)
+@@ -604,6 +658,15 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+       nir_tex_instr_add_src(tex, nir_tex_src_max_lod_kk, lod_max);
+    }
+ 
++   if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF &&
++       (tex->op == nir_texop_txf || tex->op == nir_texop_txs)) {
++      b->cursor = nir_before_instr(&tex->instr);
++      nir_def *rgb32 = load_resource_deref_desc(
++         b, 1, 32, nir_src_as_deref(nir_src_for_ssa(texture)),
++         offsetof(struct kk_texel_buffer_descriptor, rgb32), ctx);
++      lower_rgb32_texel_buffer(b, tex, rgb32);
++   }
++
+    return true;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

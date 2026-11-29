@@ -256,6 +256,18 @@ static int LRGuestMetalResident(void *context,const struct lr_gpu_resident *r,vo
   for(unsigned i=0;i<r->count;i++)((LRGuestResident *)c.residents[@(r->color[i])]).sampledStale=YES;dt.sampledStale=YES;st.sampledStale=YES;
   return 0;
  }
+ case LR_GPU_RES_COPY:{
+  // glCopyImageSubData between resident images: an exact texel copy (any one
+  // format: colour, integer, depth or stencil). Rows are stored top-down, so a
+  // GL lower-left region starts at height-y-h.
+  LRGuestResident *d=c.residents[@(r->color[0])];if(!t||!d||t==d)return -22;
+  id<MTLTexture> source=t.render,target=d.render;if(!source||!target||source.pixelFormat!=target.pixelFormat||source.sampleCount!=target.sampleCount)return -22;
+  uint32_t sx=r->x,sy=r->y,dx=(uint32_t)r->rect[0],dy=(uint32_t)r->rect[1],w=r->width,h=r->height;
+  if(!w||!h||r->rect[0]<0||r->rect[1]<0||sx>source.width||w>source.width-sx||sy>source.height||h>source.height-sy||dx>target.width||w>target.width-dx||dy>target.height||h>target.height-dy)return -22;
+  id<MTLCommandBuffer> command=LRResidentCommand(c);id<MTLBlitCommandEncoder> b=command?[command blitCommandEncoder]:nil;if(!b)return -5;
+  [b copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(sx,source.height-sy-h,0) sourceSize:MTLSizeMake(w,h,1) toTexture:target destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(dx,target.height-dy-h,0)];
+  [b endEncoding];d.sampledStale=YES;c.residentBlits++;return 0;
+ }
  case LR_GPU_RES_BLIT:{
   LRGuestResident *d=c.residents[@(r->color[0])];if(!t||!d)return -22;
   id<MTLTexture> source=t.render,target=d.render;

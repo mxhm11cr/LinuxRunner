@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 # LinuxRunner graphical desktop profile: authoritative check and targeted repair,
 # run as root inside the guest by the app's desktop startup coordinator.
 #   desktop-profile.sh check            report missing components, no network
@@ -18,18 +19,35 @@ set -u
 cd "$(dirname "$0")"
 . ./support-common.sh
 mode=${1:-check}
-distro=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+# Read with the shell itself: minimal images (Manjaro ARM) may not have sed
+# yet; the repair below installs it, but the distribution must be known first.
+distro=$( . /etc/os-release 2>/dev/null; printf '%s' "${ID:-}")
 if [ "$distro" = steamos ]; then exec /bin/sh ./steamos-profile.sh "$@"; fi
+# NixOS: packages through Nix itself (nixos-profile.sh).
+if [ "$distro" = nixos ]; then exec /bin/sh ./nixos-profile.sh "$@"; fi
 # Kali Linux is Debian-based (same package names and apt); keep its identity
 # for Kali-only profiles (its own Xfce desktop and tool metapackages).
 # Pop!_OS and Zorin OS are Ubuntu with their vendor's repository layered on
 # top (initialize-<flavor>.sh); Ubuntu checks and package names apply.
 os_id=$distro
-case "$distro" in pop|zorin) distro=ubuntu;; esac
+case "$distro" in pop|zorin) distro=ubuntu;; manjaro-arm|manjaro) distro=archarm;; esac
 distro_id=$distro
 [ "$distro" != kali ] || distro=debian
 [ "$distro" != ubuntu ] || distro=debian
 have() { command -v "$1" >/dev/null 2>&1; }
+# Download over HTTPS with whatever the distribution has (Ubuntu Base has
+# neither curl nor wget, but apt's own downloader).
+lr_fetch() { # url output
+    if have curl; then curl -fsSL --retry 2 -o "$2.part" "$1"
+    elif have wget; then wget -q -O "$2.part" "$1"
+    elif [ -x /usr/lib/apt/apt-helper ]; then /usr/lib/apt/apt-helper download-file "$1" "$2.part"
+    elif have python3; then python3 -c 'import sys,urllib.request as u,shutil;shutil.copyfileobj(u.urlopen(u.Request(sys.argv[1],headers={"User-Agent":"LinuxRunner"}),timeout=120),open(sys.argv[2],"wb"))' "$1" "$2.part"
+    else echo "PROFILE_FAILURE: category=NETWORK_UNAVAILABLE stage=download detail=no downloader for $1"; return 1; fi &&
+        mv "$2.part" "$2" || { rm -f "$2.part"; echo "PROFILE_FAILURE: category=NETWORK_UNAVAILABLE stage=download detail=$1"; return 1; }
+}
+mark_mode() { mkdir -p /var/lib/linuxrunner && touch "/var/lib/linuxrunner/mode-$1"; }
+# Latest release tag of a GitHub project (no API token; 60 requests an hour).
+lr_latest_github() { have python3 || return 1; python3 -c 'import json,sys,urllib.request as u;print(json.load(u.urlopen(u.Request("https://api.github.com/repos/"+sys.argv[1]+"/releases/latest",headers={"User-Agent":"LinuxRunner"}),timeout=30))["tag_name"])' "$1" 2>/dev/null; }
 gnome_packages_present() {
     for package in gnome-shell gnome-session ubuntu-session gnome-shell-extension-ubuntu-dock ubuntu-settings ubuntu-wallpapers yaru-theme-gnome-shell yaru-theme-gtk yaru-theme-icon nautilus gnome-terminal dbus-x11; do
         [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" = installed ] || return 1
@@ -41,7 +59,7 @@ gui_missing() {
     # Fedora's minimal image/DejaVu outline fonts do not provide xterm's core
     # fixed font. Check the real file so existing profiles repair this too.
     if [ "$distro" = fedora ] && [ ! -r /usr/share/X11/fonts/misc/6x13.pcf.gz ]; then return 0; fi
-    for c in Xvfb x11vnc xauth fc-match gcc pkg-config readelf dbus-daemon awk find; do have "$c" || return 0; done
+    for c in Xvfb x11vnc xauth fc-match gcc pkg-config readelf dbus-daemon awk find sed grep; do have "$c" || return 0; done
     pkg-config --exists x11 xcb 2>/dev/null || return 0
     [ -x focus-manager ] && [ -x gui-test ] || return 0
     return 1
@@ -54,7 +72,7 @@ gui_helpers_stale() {
 desktop_commands_present() {
     have openbox && have xterm || return 1
     case "$distro" in
-        arch|archarm) have pcmanfm-qt && have lxqt-panel;;
+        arch|archarm|manjaro-arm|manjaro) have pcmanfm-qt && have lxqt-panel;;
         # Fedora's lxpanel needs LXDE menu data (lxmenu-data): its own
         # applications.menu names categories from files Fedora does not
         # install, so the Applications menu showed blank categories.
@@ -109,11 +127,11 @@ check() {
     { if [ -n "$missing" ]; then echo "missing=$missing"; else echo ready; fi
       [ -z "$optional" ] || echo "optional-missing=$optional"
       echo "distribution=${distro:-unknown}"
-      case "$distro" in arch|archarm) echo desktop-components=openbox,lxqt-panel,pcmanfm-qt;; fedora) echo desktop-components=openbox,lxpanel,pcmanfm;; esac
+      case "$distro" in arch|archarm|manjaro-arm|manjaro) echo desktop-components=openbox,lxqt-panel,pcmanfm-qt;; fedora) echo desktop-components=openbox,lxpanel,pcmanfm;; esac
       if have startplasma-x11 && have kwin_x11 && have plasmashell; then echo plasma=installed
       elif { [ "$distro" = arch ] || [ "$distro" = archarm ] || [ "$distro" = fedora ]; } && have kwin_wayland && have plasmashell && [ -x ./lr-plasma-bridge ]; then echo plasma=installed; echo plasma-backend=wayland
       else echo plasma=missing; fi
-      if have startlxqt && have lxqt-panel && have pcmanfm-qt; then echo lxqt=installed; else echo lxqt=missing; fi
+      if { have startlxqt || have lxqt-session; } && have lxqt-panel && have pcmanfm-qt; then echo lxqt=installed; else echo lxqt=missing; fi
       if have enlightenment_start && have terminology; then echo enlightenment=installed; else echo enlightenment=missing; fi
       if have wayfire && have wf-panel && have foot; then echo wayfire=installed; else echo wayfire=missing; fi
       if have i3 && have xterm && have dmenu_run; then echo i3=installed; else echo i3=missing; fi
@@ -158,7 +176,10 @@ progress_filter() { # $1 = tool
 run_progress() { # $1 = tool, rest = command; keeps the command's exit status
     tool=$1; shift
     : > "$SUPPORT_DIR/apt-status" 2>/dev/null || true
-    { "$@" 2>&1; echo "LR_PM_EXIT:$?"; } | progress_filter "$tool" > "$apt_log"
+    # Minimal images (openSUSE's container) have no awk until this install
+    # adds it: the output is then kept without progress records.
+    if have awk; then { "$@" 2>&1; echo "LR_PM_EXIT:$?"; } | progress_filter "$tool" > "$apt_log"
+    else { "$@" 2>&1; echo "LR_PM_EXIT:$?"; } > "$apt_log"; fi
     grep -q '^LR_PM_EXIT:0$' "$apt_log"
 }
 apt_log=/tmp/linuxrunner-profile-apt.$$
@@ -274,7 +295,7 @@ install_packages() {
         if [ -z "${pacman_synced:-}" ] && ls /var/lib/pacman/sync/*.db >/dev/null 2>&1; then
             stage "Installing $label"
             if pacman_install ""; then cat "$apt_log"; return 0; fi
-            if grep -qE 'failed retrieving file|404|target not found|could not satisfy dependencies' "$apt_log"; then
+            if grep -qE 'failed retrieving file|404|target not found|could not satisfy dependencies|could not find database' "$apt_log"; then
                 echo "PROFILE: $label: the local package database is older than the mirror; synchronizing"
             else cat "$apt_log"; classify_failure "$label"; return 1; fi
         fi
@@ -359,9 +380,10 @@ repair() {
     if gui_missing; then
         install_packages "X server and display support" busybox procps xvfb x11vnc xauth x11-xserver-utils x11-utils x11-apps libx11-dev libxcb1-dev build-essential pkg-config binutils xterm xfonts-base fonts-dejavu-core fontconfig dbus-daemon dbus-x11 librsvg2-common \
             -- xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth setxkbmap xmodmap dbus \
-            -- procps-ng xorg-server-xvfb x11vnc xorg-xauth xorg-xset xorg-xrandr xorg-xprop xorg-xwininfo xorg-xdpyinfo xorg-xsetroot xorg-xmodmap xorg-setxkbmap xorg-xclock libx11 libxcb gcc make pkgconf binutils xterm xorg-fonts-misc ttf-dejavu fontconfig dbus librsvg \
+            -- procps-ng sed grep gawk findutils xorg-server-xvfb x11vnc xorg-xauth xorg-xset xorg-xrandr xorg-xprop xorg-xwininfo xorg-xdpyinfo xorg-xsetroot xorg-xmodmap xorg-setxkbmap xorg-xclock libx11 libxcb gcc make pkgconf binutils xterm xorg-fonts-misc ttf-dejavu fontconfig dbus librsvg \
             -- procps-ng util-linux-core gawk findutils xorg-x11-server-Xvfb x11vnc xorg-x11-xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkgconf-pkg-config binutils xterm xorg-x11-fonts-misc dejavu-sans-fonts fontconfig dbus-daemon dbus-tools dbus-x11 librsvg2 \
-            -- procps-ng gawk findutils xorg-server-xvfb x11vnc xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkg-config binutils xterm font-misc-misc dejavu-fonts-ttf fontconfig dbus librsvg || support_fail PROFILE gui-packages
+            -- procps-ng gawk findutils xorg-server-xvfb x11vnc xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkg-config binutils xterm font-misc-misc dejavu-fonts-ttf fontconfig dbus librsvg \
+            -- procps util-linux gawk findutils xorg-x11-server-Xvfb x11vnc xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkgconf-pkg-config binutils xterm xorg-x11-fonts-core dejavu-fonts fontconfig dbus-1 dbus-1-daemon dbus-1-tools librsvg-2-2 || support_fail PROFILE gui-packages
         mkdir -p /var/lib/dbus; dbus-uuidgen --ensure 2>/dev/null || true
     fi
     # GPU display server: the distribution's own Xorg (modesetting/glamor) and
@@ -375,7 +397,8 @@ repair() {
             -- xorg-server mesa-dri-gallium mesa-demos \
             -- xorg-server mesa mesa-utils \
             -- xorg-x11-server-Xorg mesa-dri-drivers glx-utils \
-            -- xorg-server mesa-dri glxinfo; do
+            -- xorg-server mesa-dri glxinfo \
+            -- xorg-x11-server Mesa-dri Mesa-demo-x; do
             if [ "$gpu_try" -ge 2 ]; then echo 'PROFILE: GPU display server not installed; the software display remains available'; break; fi
             gpu_try=$((gpu_try + 1)); echo 'PROFILE: GPU display server download failed; retrying once'; sleep 5
         done
@@ -395,7 +418,8 @@ repair() {
                 -- openbox xfce4-panel pcmanfm adwaita-icon-theme gdk-pixbuf-loaders font-dejavu dbus xterm \
                 -- openbox lxqt-panel pcmanfm-qt adwaita-icon-theme ttf-dejavu dbus xterm \
                 -- openbox lxpanel lxmenu-data pcmanfm adwaita-icon-theme dejavu-sans-fonts dbus-daemon dbus-tools xterm \
-                -- openbox lxpanel pcmanfm adwaita-icon-theme dejavu-fonts-ttf dbus xterm || support_fail PROFILE desktop-packages
+                -- openbox lxpanel pcmanfm adwaita-icon-theme dejavu-fonts-ttf dbus xterm \
+                -- openbox lxpanel pcmanfm adwaita-icon-theme dejavu-fonts dbus-1 dbus-1-tools xterm || support_fail PROFILE desktop-packages
         fi
         stage "Building desktop helpers"
         build_desktop_probe || support_fail PROFILE desktop-probe
@@ -419,7 +443,7 @@ repair() {
     fi
     # Account tools: LinuxRunner's Debian image does not include passwd.
     if [ "$want_accounts" = accounts ] && accounts_missing; then
-        install_packages "account tools" passwd -- shadow -- shadow -- shadow-utils -- shadow || support_fail PROFILE account-tools
+        install_packages "account tools" passwd -- shadow -- shadow -- shadow-utils -- shadow -- shadow || support_fail PROFILE account-tools
     fi
     stage "Checking"
     check
@@ -434,8 +458,8 @@ case "$mode" in
         [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
         apply_flavor
         stage "Checking existing installation"
-        if accounts_missing; then install_packages "account tools" passwd -- shadow -- shadow -- shadow-utils -- shadow || support_fail PROFILE account-tools; else echo 'PROFILE: account tools already installed'; fi
-        if [ "${2:-}" = sudo ] && ! have sudo; then install_packages "administrator tools" sudo -- sudo -- sudo -- sudo -- sudo || support_fail PROFILE sudo; fi
+        if accounts_missing; then install_packages "account tools" passwd -- shadow -- shadow -- shadow-utils -- shadow -- shadow || support_fail PROFILE account-tools; else echo 'PROFILE: account tools already installed'; fi
+        if [ "${2:-}" = sudo ] && ! have sudo; then install_packages "administrator tools" sudo -- sudo -- sudo -- sudo -- sudo -- sudo || support_fail PROFILE sudo; fi
         # Present is not enough: each tool must run.
         stage "Verifying installation"
         accounts_missing && support_fail PROFILE account-tools-missing
@@ -447,7 +471,7 @@ case "$mode" in
         # Wayland bridge. The regular desktop stays installed as a fallback.
         case "$distro" in
             debian) ;;
-            arch|archarm|fedora)
+            arch|archarm|manjaro-arm|manjaro|fedora)
                 if have startplasma-x11 && have kwin_x11 && have plasmashell; then
                     repair "${2:-}"; echo 'PROFILE: plasma-packages=present session=not-tested'; exit 0
                 fi
@@ -477,13 +501,13 @@ case "$mode" in
         # LXQt 2.x X11 session from the distribution's own packages, on top of
         # the regular desktop (which stays available as the fallback).
         repair "${2:-}"
-        if ! { have startlxqt && have lxqt-panel && have pcmanfm-qt; }; then
+        if ! { { have startlxqt || have lxqt-session; } && have lxqt-panel && have pcmanfm-qt; }; then
             install_packages "LXQt" lxqt-core qterminal openbox lxqt-themes \
                 -- lxqt-session lxqt-panel lxqt-runner lxqt-config pcmanfm-qt qterminal openbox lxqt-themes \
                 -- lxqt-session lxqt-panel lxqt-runner lxqt-config pcmanfm-qt qterminal openbox lxqt-themes \
                 -- lxqt-session lxqt-panel lxqt-runner lxqt-config pcmanfm-qt qterminal openbox lxqt-themes || support_fail PROFILE lxqt-packages
         fi
-        have startlxqt && have lxqt-panel && have pcmanfm-qt || support_fail PROFILE lxqt-missing
+        { have startlxqt || have lxqt-session; } && have lxqt-panel && have pcmanfm-qt || support_fail PROFILE lxqt-missing
         # LXQt's configuration names the Breeze icons, which Debian only
         # recommends: without them the menu, panel and file manager have no icons.
         # Also repairs an LXQt installed before this check existed.
@@ -691,7 +715,14 @@ PYSCALE
                 debian|ubuntu|pop|zorin) install_packages "Xfce" xfce4 xfce4-terminal xfce4-notifyd dbus-x11 -- -- -- || support_fail PROFILE xfce-packages;;
                 # Void Linux's own desktop: its official installer images ship Xfce.
                 void) install_packages "Xfce" -- -- -- -- xfce4 xfce4-terminal xfce4-notifyd dbus-x11 || support_fail PROFILE xfce-packages;;
-                *) support_fail PROFILE xfce-not-yet-qualified-on-$distro_id;;
+                # Arch Linux ARM, Fedora and Alpine: the same session, panel,
+                # desktop, file manager and terminal from their own packages.
+                *) install_packages "Xfce" x \
+                    -- xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings thunar xfce4-terminal xfce4-notifyd dbus-x11 adwaita-icon-theme \
+                    -- xfce4 xfce4-terminal xfce4-notifyd \
+                    -- xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings Thunar xfce4-terminal xfce4-notifyd dbus-x11 \
+                    -- x -- xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings thunar xfce4-terminal xfce4-notifyd adwaita-icon-theme \
+                    || support_fail PROFILE xfce-packages;;
             esac
         fi
         have startxfce4 && have xfce4-panel && have xfwm4 && have xfdesktop || support_fail PROFILE xfce-missing
@@ -711,7 +742,7 @@ PYSCALE
         # Waybar, the fuzzel launcher, the foot terminal and seatd. Arch Linux
         # ARM packages it; Debian 13 does not.
         repair "${2:-}"
-        case "$distro" in arch|archarm) ;; *) support_fail PROFILE hyprland-needs-arch;; esac
+        case "$distro" in arch|archarm|manjaro-arm|manjaro) ;; *) support_fail PROFILE hyprland-needs-arch;; esac
         if ! { have Hyprland && have waybar && have fuzzel && have seatd; }; then
             install_packages "Hyprland" hyprland -- hyprland \
                 -- hyprland waybar fuzzel foot seatd otf-font-awesome || support_fail PROFILE hyprland-packages
@@ -816,8 +847,284 @@ PYSCALE
             "$venv/bin/pip" install --disable-pip-version-check --no-cache-dir -q wsgidav cheroot || support_fail PROFILE pocket-server
         fi
         [ -x "$venv/bin/wsgidav" ] || support_fail PROFILE pocket-missing
+        # SMB for Finder, Windows and the Files app (optional: WebDAV works without it).
+        if [ ! -x /usr/sbin/smbd ]; then
+            stage "Installing the SMB file server (Samba)"
+            install_packages "Samba" samba -- samba -- samba -- samba -- samba -- samba || echo 'PROFILE: pocket-smb=unavailable'
+        fi
         touch /var/lib/linuxrunner/mode-pocket 2>/dev/null || { mkdir -p /var/lib/linuxrunner && touch /var/lib/linuxrunner/mode-pocket; }
         echo 'PROFILE: mode-pocket=PASS';;
+    mode-jellyfin)
+        # Jellyfin (self-hosting, opt-in): the official ARM64 server, web
+        # client and Jellyfin's FFmpeg from repo.jellyfin.org (Debian and
+        # Ubuntu families). modes.sh runs it as the Linux user.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        have apt-get || support_fail PROFILE jellyfin-debian-ubuntu-only
+        if [ ! -x /usr/lib/jellyfin/bin/jellyfin ] || [ ! -x /usr/lib/jellyfin-ffmpeg/ffmpeg ]; then
+            stage "Adding Jellyfin's repository"
+            . /etc/os-release
+            case "$ID:${ID_LIKE:-}" in
+                debian:*) family=debian codename=$VERSION_CODENAME;;
+                ubuntu:*|*:*ubuntu*) family=ubuntu codename=${UBUNTU_CODENAME:-$VERSION_CODENAME};;
+                *:*debian*) family=debian codename=$VERSION_CODENAME;;
+                *) support_fail PROFILE jellyfin-unknown-release;;
+            esac
+            install_packages "repository tools" ca-certificates -- ca-certificates -- ca-certificates -- ca-certificates || support_fail PROFILE jellyfin-ca
+            install -d -m 0755 /etc/apt/keyrings
+            lr_fetch https://repo.jellyfin.org/jellyfin_team.gpg.key /etc/apt/keyrings/jellyfin.asc || support_fail PROFILE jellyfin-key-download
+            printf 'Types: deb\nURIs: https://repo.jellyfin.org/%s\nSuites: %s\nComponents: main\nArchitectures: arm64\nSigned-By: /etc/apt/keyrings/jellyfin.asc\n' "$family" "$codename" > /etc/apt/sources.list.d/jellyfin.sources
+            apt-get update -o Dir::Etc::sourcelist=sources.list.d/jellyfin.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 > "$apt_log" 2>&1 ||
+                { cat "$apt_log"; classify_failure "Jellyfin repository"; support_fail PROFILE jellyfin-repository; }
+            grep -qE '^(E|W): ' "$apt_log" && { cat "$apt_log"; classify_failure "Jellyfin repository"; support_fail PROFILE jellyfin-repository; }
+            stage "Installing Jellyfin"
+            apt_updated=reused
+            install_packages "Jellyfin" jellyfin-server jellyfin-web jellyfin-ffmpeg7 -- x -- x -- x || support_fail PROFILE jellyfin-packages
+        fi
+        [ -x /usr/lib/jellyfin/bin/jellyfin ] || support_fail PROFILE jellyfin-missing
+        # The packages enable a system service; LinuxRunner has no init system,
+        # so modes.sh starts it on request only.
+        mark_mode jellyfin
+        echo 'PROFILE: mode-jellyfin=PASS';;
+    mode-audiobookshelf)
+        # Audiobookshelf (opt-in): the official server and its prebuilt web
+        # client, taken from the project's own ARM64 container image (the web
+        # client is built only there; building it with Nuxt needs gigabytes of
+        # dependencies). Native modules are reinstalled for this distribution
+        # with npm, and Node.js comes from nodejs.org when the distribution's
+        # is older than the version Audiobookshelf is built for.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        stage "Installing Python, FFmpeg and build tools"
+        need=
+        have python3 || need=1; have ffmpeg || need=1; have xz || need=1
+        if [ -n "$need" ]; then
+            install_packages "Audiobookshelf requirements" python3 ffmpeg ca-certificates xz-utils tar \
+                -- python3 ffmpeg ca-certificates xz tar -- python ffmpeg ca-certificates xz tar \
+                -- python3 ffmpeg-free ca-certificates xz tar -- python3 ffmpeg ca-certificates xz tar || support_fail PROFILE abs-requirements
+        fi
+        node_dir=/opt/linuxrunner/node
+        node_major() { "$1" -e 'process.stdout.write(process.versions.node.split(".")[0])' 2>/dev/null || echo 0; }
+        if [ -x "$node_dir/bin/node" ] && [ "$(node_major "$node_dir/bin/node")" -ge 22 ]; then node="$node_dir/bin/node"
+        elif have node && [ "$(node_major node)" -ge 22 ]; then node=$(command -v node)
+        elif [ -e /lib/ld-musl-aarch64.so.1 ]; then
+            install_packages "Node.js" x -- nodejs npm -- x -- x || support_fail PROFILE abs-node
+            node=$(command -v node)
+        else
+            stage "Downloading Node.js 24 (nodejs.org)"
+            sums=/tmp/lr-node-sums.$$
+            lr_fetch https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt "$sums" || support_fail PROFILE abs-node-download
+            line=$(grep ' node-v[0-9.]*-linux-arm64.tar.xz$' "$sums" | head -n 1); file=${line##* }; sum=${line%% *}
+            [ -n "$file" ] || support_fail PROFILE abs-node-version
+            lr_fetch "https://nodejs.org/dist/latest-v24.x/$file" "/tmp/$file" || support_fail PROFILE abs-node-download
+            echo "$sum  /tmp/$file" | sha256sum -c - >/dev/null 2>&1 || { rm -f "/tmp/$file"; support_fail PROFILE abs-node-checksum; }
+            rm -rf "$node_dir.new"; mkdir -p "$node_dir.new"
+            tar -xJf "/tmp/$file" -C "$node_dir.new" --strip-components=1 || support_fail PROFILE abs-node-extract
+            rm -rf "$node_dir"; mv "$node_dir.new" "$node_dir"; rm -f "/tmp/$file" "$sums"
+            node="$node_dir/bin/node"
+        fi
+        [ "$(node_major "$node")" -ge 20 ] || support_fail PROFILE abs-node-too-old
+        app=/opt/linuxrunner/audiobookshelf
+        version=$(python3 -c 'import json,urllib.request as u;print(json.load(u.urlopen(u.Request("https://api.github.com/repos/advplyr/audiobookshelf/releases/latest",headers={"User-Agent":"LinuxRunner"}),timeout=30))["tag_name"].lstrip("v"))' 2>/dev/null) || version=2.38.0
+        if [ "$(cat "$app/.linuxrunner-version" 2>/dev/null)" != "$version" ] || [ ! -f "$app/client/dist/index.html" ] || [ ! -d "$app/node_modules" ]; then
+            stage "Downloading Audiobookshelf $version"
+            rm -rf "$app.new"
+            python3 ./oci-fetch.py ghcr.io advplyr/audiobookshelf "$version" arm64 /app/ "$app.new" --exclude node_modules || support_fail PROFILE abs-download
+            [ -f "$app.new/client/dist/index.html" ] && [ -f "$app.new/dist-server/index.js" ] || support_fail PROFILE abs-incomplete
+            stage "Installing Audiobookshelf server modules"
+            npm_cli=$(dirname "$node")/../lib/node_modules/npm/bin/npm-cli.js
+            [ -f "$npm_cli" ] || npm_cli=$(command -v npm)
+            (cd "$app.new" && PATH="$(dirname "$node"):$PATH" "$node" "$npm_cli" ci --omit=dev --no-audit --no-fund --loglevel=error) || support_fail PROFILE abs-modules
+            (cd "$app.new" && "$node" -e 'require("sqlite3")') || support_fail PROFILE abs-sqlite
+            # Audiobookshelf's own FFmpeg 5.1, FFprobe and SQLite extension,
+            # fetched and checked now by its BinaryManager instead of at the
+            # first start; modes.sh then skips the per-start check. Not fatal:
+            # the first start fetches them otherwise.
+            stage "Downloading Audiobookshelf's FFmpeg"
+            if (cd "$app.new" && FFMPEG_PATH=/nonexistent FFPROBE_PATH=/nonexistent PATH=/nonexistent "$node" -e '
+global.appRoot = process.cwd(); global.ConfigPath = require("os").tmpdir(); global.MetadataPath = global.ConfigPath
+new (require("./server/managers/BinaryManager"))().init().then(() => process.exit(0), (e) => { console.error(e); process.exit(1) })') &&
+                [ -x "$app.new/ffmpeg" ] && [ -x "$app.new/ffprobe" ]; then
+                echo "ffmpeg ffprobe validated $(date +%F)" > "$app.new/.linuxrunner-binaries"
+            else echo 'PROFILE: Audiobookshelf FFmpeg not fetched now; the first start fetches it'; fi
+            echo "$version" > "$app.new/.linuxrunner-version"; echo "$node" > "$app.new/.linuxrunner-node"
+            rm -rf "$app"; mv "$app.new" "$app"
+        fi
+        mark_mode audiobookshelf
+        echo "PROFILE: mode-audiobookshelf=PASS version=$version";;
+    mode-filebrowser)
+        # File Browser (opt-in): the official static ARM64 binary from GitHub.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        if [ ! -x /opt/linuxrunner/filebrowser/filebrowser ]; then
+            stage "Downloading File Browser"
+            have tar || install_packages "tar" tar -- tar -- tar -- tar -- tar || support_fail PROFILE filebrowser-tar
+            lr_fetch https://github.com/filebrowser/filebrowser/releases/latest/download/linux-arm64-filebrowser.tar.gz /tmp/lr-filebrowser.tgz || support_fail PROFILE filebrowser-download
+            mkdir -p /opt/linuxrunner/filebrowser.new
+            tar -xzf /tmp/lr-filebrowser.tgz -C /opt/linuxrunner/filebrowser.new filebrowser || support_fail PROFILE filebrowser-extract
+            rm -rf /opt/linuxrunner/filebrowser; mv /opt/linuxrunner/filebrowser.new /opt/linuxrunner/filebrowser; rm -f /tmp/lr-filebrowser.tgz
+        fi
+        /opt/linuxrunner/filebrowser/filebrowser version >/dev/null 2>&1 || support_fail PROFILE filebrowser-not-running
+        mark_mode filebrowser
+        echo 'PROFILE: mode-filebrowser=PASS';;
+    mode-syncthing)
+        # Syncthing (opt-in): the distribution's package.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        stage "Installing Syncthing"
+        have syncthing || install_packages "Syncthing" syncthing -- syncthing -- syncthing -- syncthing -- syncthing -- syncthing || support_fail PROFILE syncthing-packages
+        have syncthing || support_fail PROFILE syncthing-missing
+        mark_mode syncthing
+        echo 'PROFILE: mode-syncthing=PASS';;
+    mode-codeserver)
+        # Code Server (opt-in): VS Code in the browser, from Coder's official
+        # ARM64 release (it bundles its own Node.js). Lighter than the desktop
+        # VS Code, which is a whole Chromium browser.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        [ ! -e /lib/ld-musl-aarch64.so.1 ] || support_fail PROFILE codeserver-needs-glibc
+        have tar || install_packages "tar" tar -- tar -- tar -- tar -- tar -- tar || support_fail PROFILE codeserver-tar
+        have git || install_packages "git" git -- git -- git -- git -- git -- git || echo 'PROFILE: git unavailable; Code Server works without it'
+        dir=/opt/linuxrunner/code-server
+        version=$(lr_latest_github coder/code-server) || version=v4.146.0
+        version=${version#v}
+        if [ "$(cat "$dir/.linuxrunner-version" 2>/dev/null)" != "$version" ]; then
+            stage "Downloading Code Server $version"
+            file=code-server-$version-linux-arm64.tar.gz
+            lr_fetch "https://github.com/coder/code-server/releases/download/v$version/$file" "/tmp/$file" || support_fail PROFILE codeserver-download
+            mkdir -p "$dir.new" && tar -xzf "/tmp/$file" -C "$dir.new" --strip-components=1 || support_fail PROFILE codeserver-extract
+            [ -x "$dir.new/bin/code-server" ] || support_fail PROFILE codeserver-incomplete
+            echo "$version" > "$dir.new/.linuxrunner-version"
+            [ ! -e "$dir" ] || mv "$dir" "$dir.old.$$"
+            mv "$dir.new" "$dir"; rm -rf "$dir.old.$$" "/tmp/$file"
+        fi
+        mark_mode codeserver
+        echo "PROFILE: mode-codeserver=PASS version=$version";;
+    mode-plex)
+        # Plex Media Server (opt-in): Plex's official Linux ARMv8 package from
+        # plex.tv (proprietary; the user accepts Plex's terms in its web setup).
+        # Plex bundles its own libraries, so the package is unpacked directly
+        # where dpkg is not available.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        have python3 || install_packages "Python" python3 -- python3 -- python -- python3 -- python3 -- python3 || support_fail PROFILE plex-python
+        if [ ! -x "/usr/lib/plexmediaserver/Plex Media Server" ]; then
+            stage "Finding Plex Media Server"
+            url=$(python3 -c 'import json,urllib.request as u
+d=json.load(u.urlopen(u.Request("https://plex.tv/api/downloads/5.json",headers={"User-Agent":"LinuxRunner"}),timeout=30))
+print(next(r["url"] for r in d["computer"]["Linux"]["releases"] if r["build"]=="linux-aarch64" and r["distro"]=="debian"))') || support_fail PROFILE plex-download
+            case "$url" in https://downloads.plex.tv/*.deb) ;; *) support_fail PROFILE plex-download;; esac
+            stage "Downloading Plex Media Server"
+            lr_fetch "$url" /tmp/plexmediaserver.deb || support_fail PROFILE plex-download
+            stage "Installing Plex Media Server"
+            if have dpkg; then
+                DEBIAN_FRONTEND=noninteractive dpkg --force-confold -i /tmp/plexmediaserver.deb > "$apt_log" 2>&1 || { cat "$apt_log"; support_fail PROFILE plex-install; }
+            else
+                python3 ./deb-extract.py /tmp/plexmediaserver.deb / usr/lib/plexmediaserver || support_fail PROFILE plex-install
+            fi
+            rm -f /tmp/plexmediaserver.deb
+        fi
+        [ -x "/usr/lib/plexmediaserver/Plex Media Server" ] || support_fail PROFILE plex-missing
+        mark_mode plex
+        echo 'PROFILE: mode-plex=PASS';;
+    mode-pihole)
+        # Pi-hole (opt-in): network-wide ad blocking from Pi-hole's own
+        # releases: the static ARM64 pihole-FTL (DNS server, web server and
+        # API), its web interface and the core scripts (gravity builds the
+        # blocklist database). No init system: modes.sh starts FTL on request.
+        # DHCP and NTP stay off; DNS answers on port 53 when iOS lets the app
+        # listen there, the web interface is on port 8053.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        need=
+        have bash || need=1; have curl || need=1; have tar || need=1; have sha1sum || need=1
+        if [ -n "$need" ]; then
+            install_packages "Pi-hole requirements" bash curl tar ca-certificates coreutils -- bash curl tar ca-certificates coreutils \
+                -- bash curl tar ca-certificates coreutils -- bash curl tar ca-certificates coreutils \
+                -- bash curl tar ca-certificates coreutils -- bash curl tar ca-certificates coreutils || support_fail PROFILE pihole-requirements
+        fi
+        # Release tags from GitHub's own redirect (no API token needed).
+        pihole_tag() { curl -fsSLI --retry 2 -o /dev/null -w '%{url_effective}' "https://github.com/pi-hole/$1/releases/latest" 2>/dev/null | sed -n 's#.*/tag/##p'; }
+        ftl_tag=$(pihole_tag FTL); core_tag=$(pihole_tag pi-hole); web_tag=$(pihole_tag web)
+        [ -n "$ftl_tag" ] || ftl_tag=v6.9; [ -n "$core_tag" ] || core_tag=v6.6; [ -n "$web_tag" ] || web_tag=v6.6.1
+        stage "Downloading Pi-hole FTL $ftl_tag"
+        lr_fetch "https://github.com/pi-hole/FTL/releases/download/$ftl_tag/pihole-FTL-arm64" /tmp/lr-pihole-FTL || support_fail PROFILE pihole-download
+        lr_fetch "https://github.com/pi-hole/FTL/releases/download/$ftl_tag/pihole-FTL-arm64.sha1" /tmp/lr-pihole-FTL.sha1 || support_fail PROFILE pihole-download
+        [ "$(sha1sum /tmp/lr-pihole-FTL | cut -d' ' -f1)" = "$(cut -d' ' -f1 /tmp/lr-pihole-FTL.sha1)" ] || { rm -f /tmp/lr-pihole-FTL*; support_fail PROFILE pihole-checksum; }
+        stage "Downloading Pi-hole $core_tag and its web interface $web_tag"
+        lr_fetch "https://github.com/pi-hole/pi-hole/archive/refs/tags/$core_tag.tar.gz" /tmp/lr-pihole-core.tgz || support_fail PROFILE pihole-download
+        lr_fetch "https://github.com/pi-hole/web/archive/refs/tags/$web_tag.tar.gz" /tmp/lr-pihole-web.tgz || support_fail PROFILE pihole-download
+        stage "Installing Pi-hole"
+        rm -rf /etc/.pihole.new /var/www/html/admin.new; mkdir -p /etc/.pihole.new /var/www/html/admin.new
+        tar -xzf /tmp/lr-pihole-core.tgz -C /etc/.pihole.new --strip-components=1 || support_fail PROFILE pihole-extract
+        tar -xzf /tmp/lr-pihole-web.tgz -C /var/www/html/admin.new --strip-components=1 || support_fail PROFILE pihole-extract
+        rm -rf /etc/.pihole /var/www/html/admin; mv /etc/.pihole.new /etc/.pihole; mv /var/www/html/admin.new /var/www/html/admin
+        install -m 755 /tmp/lr-pihole-FTL /usr/bin/pihole-FTL
+        mkdir -p /opt/pihole /usr/local/bin
+        cp /etc/.pihole/gravity.sh /etc/.pihole/advanced/Scripts/*.sh /etc/.pihole/advanced/Scripts/COL_TABLE /opt/pihole/ && chmod 755 /opt/pihole/* || support_fail PROFILE pihole-scripts
+        install -m 755 /etc/.pihole/pihole /usr/local/bin/pihole
+        rm -f /tmp/lr-pihole-FTL /tmp/lr-pihole-FTL.sha1 /tmp/lr-pihole-core.tgz /tmp/lr-pihole-web.tgz
+        getent group pihole >/dev/null 2>&1 || groupadd -r pihole 2>/dev/null || addgroup -S pihole 2>/dev/null || support_fail PROFILE pihole-user
+        getent passwd pihole >/dev/null 2>&1 || useradd -r -g pihole -d /etc/pihole -s /sbin/nologin pihole 2>/dev/null ||
+            adduser -S -D -H -G pihole -h /etc/pihole pihole 2>/dev/null || support_fail PROFILE pihole-user
+        mkdir -p /etc/pihole /var/log/pihole
+        [ -f /etc/pihole/adlists.list ] || echo 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts' > /etc/pihole/adlists.list
+        printf 'CORE_VERSION=%s\nWEB_VERSION=%s\nFTL_VERSION=%s\n' "$core_tag" "$web_tag" "$ftl_tag" > /etc/pihole/versions
+        stage "Configuring Pi-hole"
+        for setting in "webserver.port 8053" "webserver.paths.webroot /var/www/html" "webserver.paths.webhome /admin/" \
+            "dns.listeningMode ALL" 'dns.upstreams ["9.9.9.9","149.112.112.112"]' \
+            "ntp.ipv4.active false" "ntp.ipv6.active false" "ntp.sync.active false" "dhcp.active false"; do
+            /usr/bin/pihole-FTL --config "${setting%% *}" "${setting#* }" > /dev/null 2>&1 || support_fail PROFILE "pihole-config-${setting%% *}"
+        done
+        chown -R pihole:pihole /etc/pihole /var/log/pihole
+        /usr/bin/pihole-FTL --version > /dev/null 2>&1 || support_fail PROFILE pihole-not-running
+        # The blocklist database, built before FTL first runs (as Pi-hole's own
+        # installer does). Not fatal: the first start builds it otherwise.
+        if [ ! -s /etc/pihole/gravity.db ]; then
+            stage "Downloading the Pi-hole blocklist"
+            /usr/local/bin/pihole -g || echo 'PROFILE: Pi-hole blocklist not built now; the first start builds it'
+        fi
+        mark_mode pihole
+        echo "PROFILE: mode-pihole=PASS version=$core_tag ftl=$ftl_tag web=$web_tag";;
+    vulkan)
+        # Vulkan through LinuxRunner's virtio-gpu (Venus, Settings › Graphics):
+        # the distribution's own Mesa Venus driver. Zink (OpenGL on Vulkan)
+        # is part of the distribution's Mesa already.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        if ! ls /usr/share/vulkan/icd.d/virtio_icd*.json >/dev/null 2>&1; then
+            install_packages "Vulkan driver" mesa-vulkan-drivers -- mesa-vulkan-virtio -- vulkan-virtio -- mesa-vulkan-drivers -- -- libvulkan_virtio ||
+                support_fail PROFILE vulkan-packages
+        fi
+        ls /usr/share/vulkan/icd.d/virtio_icd*.json >/dev/null 2>&1 || support_fail PROFILE vulkan-driver-missing
+        mark_mode vulkan
+        echo 'PROFILE: vulkan=PASS';;
+    mode-tailscale)
+        # Tailscale (opt-in): Tailscale's official static ARM64 build. It runs
+        # in userspace-networking mode (no TUN device or kernel support): the
+        # iPhone joins your tailnet and incoming connections reach the modes'
+        # ports, so they work from anywhere, not just the same Wi-Fi.
+        [ "$(id -u)" = 0 ] || support_fail PROFILE root-required
+        apply_flavor
+        have tar || install_packages "tar" tar -- tar -- tar -- tar -- tar -- tar || support_fail PROFILE tailscale-tar
+        dir=/opt/linuxrunner/tailscale
+        version=$(python3 -c 'import json,urllib.request as u;print(json.load(u.urlopen(u.Request("https://pkgs.tailscale.com/stable/?mode=json",headers={"User-Agent":"LinuxRunner"}),timeout=30))["TarballsVersion"])' 2>/dev/null) || version=1.104.7
+        if [ "$(cat "$dir/.linuxrunner-version" 2>/dev/null)" != "$version" ]; then
+            stage "Downloading Tailscale $version"
+            file=tailscale_${version}_arm64.tgz
+            lr_fetch "https://pkgs.tailscale.com/stable/$file" "/tmp/$file" || support_fail PROFILE tailscale-download
+            if lr_fetch "https://pkgs.tailscale.com/stable/$file.sha256" "/tmp/$file.sha256"; then
+                echo "$(tr -d ' \n' < "/tmp/$file.sha256")  /tmp/$file" | sha256sum -c - >/dev/null 2>&1 || support_fail PROFILE tailscale-checksum
+            fi
+            mkdir -p "$dir.new" && tar -xzf "/tmp/$file" -C "$dir.new" --strip-components=1 || support_fail PROFILE tailscale-extract
+            [ -x "$dir.new/tailscaled" ] && [ -x "$dir.new/tailscale" ] || support_fail PROFILE tailscale-incomplete
+            echo "$version" > "$dir.new/.linuxrunner-version"
+            [ ! -e "$dir" ] || mv "$dir" "$dir.old.$$"
+            mv "$dir.new" "$dir"; rm -rf "$dir.old.$$" "/tmp/$file" "/tmp/$file.sha256"
+        fi
+        ln -sfn "$dir/tailscale" /usr/local/bin/tailscale
+        mark_mode tailscale
+        echo "PROFILE: mode-tailscale=PASS version=$version";;
     mode-arcadia)
         # Arcadia (Retro Lab mode, opt-in): RetroArch and the classic-console
         # cores the distribution packages. No games are included.

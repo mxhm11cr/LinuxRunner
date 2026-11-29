@@ -24,6 +24,8 @@ if [[ $browser_test == YES ]]; then artifact=LinuxRunner-Browser-Test; fi
 artifact="${ARTIFACT_NAME:-$artifact}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 python3 scripts/generate-gui-support-manifest.py --check
+# On-device pairing library (deps/lr-pairing), linked by the app target.
+[[ -f build/lr-pairing/liblr_pairing.a ]] || scripts/build-lr-pairing.sh
 scripts/bootstrap-macos.sh
 release="${RELEASE_DIR:-$PWD/build/releases}"
 if [[ $diagnostic == YES && -z ${RELEASE_DIR:-} ]]; then release="$PWD/build/device-diagnostics/release"; fi
@@ -48,6 +50,14 @@ if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then args+=(LINUXRUNNER_JIT=YES); fi
 if [[ ${LINUXRUNNER_VIRGL:-NO} == YES ]]; then
     test -f build/gpu/iphoneos/lib/libangle.a || { echo "GPU dependencies missing: run scripts/build-gpu-deps.sh iphoneos" >&2; exit 1; }
     args+=(LINUXRUNNER_VIRGL=YES)
+    # Experimental Vulkan: LINUXRUNNER_VENUS_DEPS=<scripts/gpu/build-ios-venus.sh output>
+    # links virglrenderer with Venus and embeds KosmicKrisp.framework (unsigned builds).
+    if [[ -n ${LINUXRUNNER_VENUS_DEPS:-} ]]; then
+        test -f "$LINUXRUNNER_VENUS_DEPS/prefix/lib/libvirglrenderer.a" && test -x "$LINUXRUNNER_VENUS_DEPS/KosmicKrisp.framework/KosmicKrisp" ||
+            { echo "Venus dependencies missing: run scripts/gpu/build-ios-venus.sh" >&2; exit 1; }
+        [[ $mode == unsigned ]] || { echo "LINUXRUNNER_VENUS_DEPS: unsigned builds only" >&2; exit 1; }
+        args+=("LINUXRUNNER_VIRGL_LIBRARY=$LINUXRUNNER_VENUS_DEPS/prefix/lib/libvirglrenderer.a")
+    fi
 fi
 if [[ $mode == unsigned ]]; then
     args+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
@@ -75,6 +85,13 @@ if [[ $mode == unsigned ]]; then
     # LiveContainer, AltSign/zsign-based tools) a well-formed code signature and
     # entitlements to work from; re-signing tools replace it. 1.0.0 shipped with
     # no signature at all.
+    # JIT-capable builds carry the built-in JIT helper (StikJIT) as an app extension.
+    if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then scripts/build-jit-helper.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"; fi
+    if [[ -n ${LINUXRUNNER_VENUS_DEPS:-} ]]; then
+        mkdir -p "$app/Frameworks"
+        ditto "$LINUXRUNNER_VENUS_DEPS/KosmicKrisp.framework" "$app/Frameworks/KosmicKrisp.framework"
+        codesign --force --sign - --timestamp=none "$app/Frameworks/KosmicKrisp.framework"
+    fi
     python3 - "$staging/entitlements.plist" "${BUNDLE_ID:-dev.linuxrunner.app}" "$diagnostic" <<'PYADHOC'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as out:
@@ -92,8 +109,8 @@ PYADHOC
     mv "$staging/LinuxRunner.ipa" "$ipa"
     python3 scripts/validate-ipa.py "$ipa" --report "$release/$artifact.validation.json" ||
         { echo 'IPA validation failed; do not publish this artifact.' >&2; exit 1; }
-    printf 'UNSIGNED IPA (ad-hoc signed, no Apple signature). Requires signing and provisioning before physical-device installation.\nBundle ID: %s\nApp group: group.%s\nEmbedded extensions: none in this ARM64 scheme\nPrivate Application Support fallback: supported\n' \
-        "${BUNDLE_ID:-dev.linuxrunner.app}" "${BUNDLE_ID:-dev.linuxrunner.app}" > "$release/SIGNING-STATUS.txt"
+    printf 'UNSIGNED IPA (ad-hoc signed, no Apple signature). Requires signing and provisioning before physical-device installation.\nBundle ID: %s\nApp group: group.%s\nEmbedded extensions: %s\nPrivate Application Support fallback: supported\n' \
+        "${BUNDLE_ID:-dev.linuxrunner.app}" "${BUNDLE_ID:-dev.linuxrunner.app}" "$([[ -d $app/PlugIns/LinuxRunnerJITHelper.appex ]] && echo "LinuxRunnerJITHelper.appex (${BUNDLE_ID:-dev.linuxrunner.app}.JITHelper, built-in JIT; keep app extensions when signing)" || echo none)" > "$release/SIGNING-STATUS.txt"
 else
     options="${EXPORT_OPTIONS_PLIST:-$release/ExportOptions.plist}"
     if [[ -z ${EXPORT_OPTIONS_PLIST:-} ]]; then

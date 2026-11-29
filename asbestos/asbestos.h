@@ -130,6 +130,7 @@ struct fiber_block {
     uintptr_t native_entry;
     void *jit_ctx;
     unsigned jit_idx;
+    void *jit_segs;   // native code segments this block owns (recycled when it is freed)
 #endif
     unsigned long code[];
 };

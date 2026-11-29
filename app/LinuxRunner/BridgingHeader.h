@@ -6,3 +6,4 @@
 #import "../BLESerial.h"
 #import "../MIDISerial.h"
 #import "../TerminalView.h"
+#import "LRPairing.h"

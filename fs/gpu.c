@@ -122,7 +122,8 @@ static int gpu_ioctl(struct fd *fd, int cmd, void *arg) {
         if(!file->context){result=_ENODEV;break;}
         int compile=r->operation!=LR_GPU_LINK_PROGRAM,legacy=r->operation==LR_GPU_COMPILE_SHADER;
         size_t bytes=compile?(legacy?sizeof(struct lr_gl_compile_v1):sizeof(struct lr_gl_compile)):sizeof(struct lr_gl_link);
-        if(r->bytes!=bytes||r->flags){result=_EINVAL;break;}
+        int raw_blocks=!compile&&r->flags==LR_GPU_LINK_RAW_BLOCKS&&file->backend->link_program_raw_blocks;
+        if(r->bytes!=bytes||(r->flags&&!raw_blocks)){result=_EINVAL;break;}
         result=gpu_reserve_transfer(file,compile?sizeof(struct lr_gl_compile)+sizeof(struct lr_gl_compile_v1):bytes);if(result)break;
         if(legacy){struct lr_gl_compile *p=file->transfer;struct lr_gl_compile_v1 *old=(void *)(p+1);if(user_read(r->address,old,bytes)){result=_EFAULT;break;}memset(p,0,sizeof(*p));memcpy(p,old,16);memcpy(p->source,old->source,LR_GL_LEGACY_SOURCE);}
         else if(user_read(r->address,file->transfer,bytes)){result=_EFAULT;break;}
@@ -135,7 +136,7 @@ static int gpu_ioctl(struct fd *fd, int cmd, void *arg) {
             if(!file->backend->link_program){result=_EOPNOTSUPP;break;}
             if(!p->name||p->name>LR_GL_MAX_PROGRAMS||!p->vertex||p->vertex>LR_GL_MAX_SHADERS||!p->fragment||p->fragment>LR_GL_MAX_SHADERS||p->attributes>LR_GL_MAX_ATTRIBUTES){result=_EINVAL;break;}
             for(unsigned i=0;i<p->attributes;i++)if(!memchr(p->attribute[i].name,0,64)||p->attribute[i].location>=LR_GL_MAX_ATTRIBUTES)result=_EINVAL;
-            if(!result)result=file->backend->link_program(file->context,p);
+            if(!result)result=(raw_blocks?file->backend->link_program_raw_blocks:file->backend->link_program)(file->context,p);
         }
         if(!result&&legacy){struct lr_gl_compile *p=file->transfer;struct lr_gl_compile_v1 *old=(void *)(p+1);old->status=p->status;memcpy(old->log,p->log,sizeof old->log);if(user_write(r->address,old,bytes))result=_EFAULT;}
         else if(!result&&user_write(r->address,file->transfer,bytes))result=_EFAULT;
@@ -171,7 +172,7 @@ static int gpu_ioctl(struct fd *fd, int cmd, void *arg) {
         if(r->flags||r->bytes<header_bytes||r->bytes-header_bytes>image_limit){result=_EINVAL;break;}
         struct lr_gpu_resident header;if(user_read(r->address,&header,header_bytes)){result=_EFAULT;break;}
         int moves_pixels=header.command==LR_GPU_RES_UPLOAD||header.command==LR_GPU_RES_READ;
-        if(header.command<LR_GPU_RES_DEFINE||header.command>LR_GPU_RES_BLIT||(!moves_pixels&&r->bytes!=header_bytes)){result=_EINVAL;break;}
+        if(header.command<LR_GPU_RES_DEFINE||header.command>LR_GPU_RES_COPY||(!moves_pixels&&r->bytes!=header_bytes)){result=_EINVAL;break;}
         size_t pixel_bytes=r->bytes-header_bytes;
         result=gpu_reserve_transfer(file,r->bytes);if(result)break;
         memcpy(file->transfer,&header,header_bytes);

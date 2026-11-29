@@ -11,6 +11,9 @@
 #include "platform/platform.h"
 #include "kernel/ipc.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 extern void (*runtime_memory_failure)(const char *, uint64_t, uint64_t, int, int, int);
 
 #if ANON_MMAP_LIMIT_PAGES > 0
@@ -421,6 +424,56 @@ addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags) 
         mapped->memfd_maywrite = maywrite;
         mapped->fd = file;
         mapped->file_offset = offset;
+        if (destination != start) pt_unmap_always(current->mem, start, old_pages);
+        result = destination << PAGE_BITS;
+        goto out;
+    }
+    if (!(pt_flags & P_ANONYMOUS) && (pt_flags & P_SHARED) && entry->data->host_fd >= 0) {
+        // Shared mapping of a regular file (it kept its host descriptor): map
+        // the larger range of the same file, in place when the pages after it
+        // are free or elsewhere with MREMAP_MAYMOVE. Both host mappings view
+        // the same file pages, so nothing is copied and other mappings and
+        // writers stay coherent.
+        struct pt_entry *first = mem_pt(current->mem, start);
+        struct data *old = first->data;
+        for (pages_t i = 0; i < old_pages; i++) {
+            struct pt_entry *part = mem_pt(current->mem, start + i);
+            if (part->data != old || part->offset != first->offset + (size_t) i * PAGE_SIZE) {
+                result = _EFAULT;
+                goto out;
+            }
+        }
+        uint64_t offset = old->file_offset + first->offset - old->mapping_offset;
+        page_t destination = start;
+        if (!pt_is_hole(current->mem, start + old_pages, new_pages - old_pages)) {
+            if (!(flags & MREMAP_MAYMOVE_) || (destination = pt_find_hole(current->mem, new_pages)) == BAD_PAGE) {
+                result = _ENOMEM;
+                goto out;
+            }
+        }
+        size_t host_page = real_page_size;
+        uint64_t aligned = offset / host_page * host_page;
+        size_t correction = (size_t) (offset - aligned), size = (size_t) new_pages * PAGE_SIZE + correction;
+        int host_prot = PROT_READ | ((pt_flags & P_WRITE) && !(pt_flags & P_NO_SHARED_WRITE) ? PROT_WRITE : 0);
+        void *memory = mmap(NULL, size, host_prot, MAP_SHARED, old->host_fd, (off_t) aligned);
+        if (memory == MAP_FAILED) {
+            result = errno_map();
+            goto out;
+        }
+        int host_fd = fcntl(old->host_fd, F_DUPFD_CLOEXEC, 0);
+        struct fd *identity = old->fd ? fd_retain(old->fd) : NULL;
+        int error = pt_map(current->mem, destination, new_pages, memory, correction, pt_flags & ~P_COW);
+        if (error < 0) {
+            munmap(memory, size);
+            if (host_fd >= 0) close(host_fd);
+            if (identity) fd_close(identity);
+            result = error;
+            goto out;
+        }
+        struct data *mapped = mem_pt(current->mem, destination)->data;
+        mapped->fd = identity;
+        mapped->file_offset = offset;
+        mapped->host_fd = host_fd;
         if (destination != start) pt_unmap_always(current->mem, start, old_pages);
         result = destination << PAGE_BITS;
         goto out;

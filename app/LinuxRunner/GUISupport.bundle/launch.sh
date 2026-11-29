@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 # Arguments are a validated directory, executable, then literal argv. No eval.
 set -eu
 cwd=$1; command=$2; shift 2

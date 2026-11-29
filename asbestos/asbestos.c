@@ -616,6 +616,33 @@ void jit_highbit_alert(struct cpu_state *cpu) {
 static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block *block);
 static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *block);
 static void fiber_block_retire(struct asbestos *asbestos, struct fiber_block *block);
+// ISH_BLOCK_STATS=1: compile / retire counters (diagnostic, stderr every 20000 compiles).
+static _Atomic unsigned long long blockstat_compiles, blockstat_retires, blockstat_range_calls, blockstat_page_retire_pages;
+static _Atomic page_t blockstat_last_page;
+static int blockstat_on(void) { static int on = -1; if (on < 0) on = getenv("ISH_BLOCK_STATS") != NULL; return on; }
+// Who invalidates (ISH_BLOCK_STATS): call sites of asbestos_invalidate_range with
+// counts and pages, printed with the periodic statistics.
+static struct { _Atomic(void *) site; _Atomic unsigned long long calls, pages; } blockstat_sites[16];
+static void blockstat_caller(void *site, page_t pages) {
+    for (unsigned i = 0; i < 16; i++) {
+        void *cur = atomic_load(&blockstat_sites[i].site);
+        if (!cur) { void *expected = NULL; if (!atomic_compare_exchange_strong(&blockstat_sites[i].site, &expected, site) && expected != site) continue; cur = site; }
+        if (cur == site) { atomic_fetch_add(&blockstat_sites[i].calls, 1); atomic_fetch_add(&blockstat_sites[i].pages, pages); return; }
+    }
+}
+static struct { _Atomic page_t page; _Atomic unsigned long long count; } blockstat_pages[64];
+static void blockstat_page(page_t page) {
+    for (unsigned i = 0; i < 64; i++) {
+        page_t cur = atomic_load(&blockstat_pages[i].page);
+        if (!cur) { page_t expected = 0; if (!atomic_compare_exchange_strong(&blockstat_pages[i].page, &expected, page) && expected != page) continue; cur = page; }
+        if (cur == page) { atomic_fetch_add(&blockstat_pages[i].count, 1); return; }
+    }
+}
+static void blockstat_print_sites(void) {
+    for (unsigned i = 0; i < 64; i++) { page_t pg = atomic_load(&blockstat_pages[i].page); if (!pg) break; unsigned long long n = atomic_load(&blockstat_pages[i].count); if (n > 50) fprintf(stderr, "BLOCK_PAGE 0x%llx retires=%llu\n", (unsigned long long) pg << 12, n); }
+    for (unsigned i = 0; i < 16; i++) { void *site = atomic_load(&blockstat_sites[i].site); if (!site) break;
+        fprintf(stderr, "BLOCK_SITE %p rel_invalidate_range=%lld calls=%llu pages=%llu\n", site, (long long) ((char *) site - (char *) (void *) asbestos_invalidate_range), (unsigned long long) atomic_load(&blockstat_sites[i].calls), (unsigned long long) atomic_load(&blockstat_sites[i].pages)); }
+}
 static void fiber_free_jetsam(struct asbestos *asbestos);
 static void fiber_resize_hash(struct asbestos *asbestos, size_t new_size);
 
@@ -745,6 +772,7 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
     // been freed and nulled (see mem_destroy). Treat as no-op — the freed
     // asbestos had already been invalidated by the winning cleanup.
     if (absestos == NULL) return;
+    if (blockstat_on()) { atomic_fetch_add(&blockstat_range_calls, 1); atomic_store(&blockstat_last_page, start); blockstat_caller(__builtin_return_address(0), end - start); }
     lock(&absestos->lock);
     bool did_invalidate = false;
     struct fiber_block *block, *tmp;
@@ -799,6 +827,7 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
         absestos->absent_exact[exact] = page;
         absestos->absent_exact_valid[exact] = 1;
     }
+    if (did_invalidate && blockstat_on() && end - start == 1) blockstat_page(start);
     if (did_invalidate)
         atomic_fetch_add_explicit(&absestos->invalidate_gen, 1, memory_order_release);
     unlock(&absestos->lock);
@@ -1028,6 +1057,38 @@ static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_blo
 #endif
 
 static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
+    static unsigned long long recompiles, distinct_spaces;
+    if (blockstat_on()) {
+        // Exact (ip, address space) set: 4M slots, linear probing, global lock.
+        static pthread_mutex_t set_lock = PTHREAD_MUTEX_INITIALIZER;
+        static uint64_t (*set)[2]; static void *spaces[64];
+        pthread_mutex_lock(&set_lock);
+        if (!set) set = calloc((size_t) 1 << 22, sizeof *set);
+        uint64_t key = ip | 1, space = (uint64_t) (uintptr_t) tlb->mmu->asbestos;
+        bool known = false; for (unsigned i = 0; i < distinct_spaces; i++) if (spaces[i] == tlb->mmu->asbestos) known = true;
+        if (!known && distinct_spaces < 64) spaces[distinct_spaces++] = tlb->mmu->asbestos;
+        if (set) for (uint64_t h = (key * 0x9E3779B97F4A7C15ull) >> 42;; h = (h + 1) & ((1u << 22) - 1)) {
+            if (!set[h][0]) { set[h][0] = key; set[h][1] = space; break; }
+            if (set[h][0] == key && set[h][1] == space) { recompiles++; break; }
+        }
+        if (atomic_load(&blockstat_compiles) % 20000 == 19999)
+            fprintf(stderr, "BLOCK_STATS recompiles(exact)=%llu address_spaces=%llu\n", recompiles, distinct_spaces);
+        pthread_mutex_unlock(&set_lock);
+    }
+    static _Atomic unsigned long long mid_block_compiles;
+    if (blockstat_on()) {   // does an existing block on this page already cover ip (entry in its middle)?
+        struct list *list = blocks_list(tlb->mmu->asbestos, PAGE(ip), 0);
+        struct fiber_block *other;
+        if (!list_null(list)) list_for_each_entry(list, other, page[0]) if (other->addr < ip && ip < other->end_addr) { atomic_fetch_add(&mid_block_compiles, 1); break; }
+        if (atomic_load(&blockstat_compiles) % 20000 == 19999) fprintf(stderr, "BLOCK_STATS mid_block_compiles=%llu\n", (unsigned long long) atomic_load(&mid_block_compiles));
+    }
+    if (blockstat_on() && atomic_fetch_add(&blockstat_compiles, 1) % 20000 == 19999)
+        fprintf(stderr, "BLOCK_STATS ms=%llu compiles=%llu retires=%llu invalidate_calls=%llu cap_flushes=%llu pressure_flushes=%llu idle_flushes=%llu code_bytes=%zu ip=0x%llx\n",
+                (unsigned long long) asbestos_now_ms(), (unsigned long long) atomic_load(&blockstat_compiles), (unsigned long long) atomic_load(&blockstat_retires),
+                (unsigned long long) atomic_load(&blockstat_range_calls), (unsigned long long) atomic_load(&asbestos_stat_cap_flushes),
+                (unsigned long long) atomic_load(&asbestos_stat_pressure_flushes), (unsigned long long) atomic_load(&asbestos_stat_idle_flushes),
+                asbestos_code_bytes(tlb->mmu->asbestos), (unsigned long long) ip);
+    if (blockstat_on() && atomic_load(&blockstat_compiles) % 100000 == 0) blockstat_print_sites();
     struct gen_state state;
     // Publish both possible decode pages BEFORE reading instructions. A write
     // racing translation must not bypass the locked invalidation path merely
@@ -1130,6 +1191,7 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
 }
 
 static void fiber_block_retire(struct asbestos *asbestos, struct fiber_block *block) {
+    if (blockstat_on()) atomic_fetch_add(&blockstat_retires, 1);
     fiber_block_disconnect(asbestos, block);
     block->is_jetsam = true;
     list_add(&asbestos->jetsam, &block->jetsam);
@@ -1561,6 +1623,9 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     // Translation memory policy (see code_idle_ms). Racy reads are fine: the
     // worst case is one extra or one late flush.
     if (asbestos->num_blocks) {
+#ifdef ISH_JIT
+        if (jit_region_flush_due()) atomic_fetch_add_explicit(&asbestos_pressure_gen, 1, memory_order_relaxed);
+#endif
         unsigned pressure = atomic_load_explicit(&asbestos_pressure_gen, memory_order_relaxed);
         bool cap = asbestos->flush_requested || pressure != asbestos->pressure_seen, idle = false;
         if (pressure != asbestos->pressure_seen) { asbestos->pressure_seen = pressure; atomic_fetch_add_explicit(&asbestos_stat_pressure_flushes, 1, memory_order_relaxed); }

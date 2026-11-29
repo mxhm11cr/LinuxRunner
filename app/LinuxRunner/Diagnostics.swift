@@ -207,7 +207,7 @@ struct StorageUsage: Codable {
     static func measuredBytes(_ root: URL, isCancelled: () -> Bool) -> Int64? {
         guard !isCancelled() else { return nil }
         var sum: Int64 = 0
-        var visited = Set<String>()
+        var visited = Set<NSObject>()   // hard links count once
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileAllocatedSizeKey, .fileResourceIdentifierKey]
         guard (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
               let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys)) else { return 0 }
@@ -215,8 +215,9 @@ struct StorageUsage: Codable {
             guard !isCancelled() else { return nil }
             guard let values = try? url.resourceValues(forKeys: keys), values.isSymbolicLink != true else { continue }
             if values.isRegularFile == true {
-                let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-                let id = "\(attributes?[.systemNumber] ?? ""):\(attributes?[.systemFileNumber] ?? url.path)"
+                // The resource identifier comes with the same lookup; a second
+                // stat per file (attributesOfItem) doubled the cost of a walk.
+                let id = (values.fileResourceIdentifier as? NSObject) ?? (url.path as NSString)
                 if visited.insert(id).inserted { sum += Int64(values.fileAllocatedSize ?? 0) }
             }
         }

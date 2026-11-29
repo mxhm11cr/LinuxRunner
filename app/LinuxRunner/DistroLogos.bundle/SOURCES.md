@@ -15,6 +15,9 @@ The marks are trademarks of their respective owners; no endorsement is implied.
 | zorin.png | Papirus icon theme 20240201 (GPL-3.0), `distributor-logo-zorin.svg` |
 | void.png | Papirus icon theme 20240201 (GPL-3.0), `distributor-logo-void.svg` |
 | opensuse.png | Papirus icon theme 20240201 (GPL-3.0), `distributor-logo-opensuse.svg` |
+| gentoo.png | Papirus icon theme 20240201 (GPL-3.0), `distributor-logo-gentoo.svg` |
+| manjaro.png | Papirus icon theme (GPL-3.0), `distributor-logo-manjaro.svg` |
+| nixos.png | NixOS artwork (CC-BY 4.0), `logo/nix-snowflake-colours.svg`, https://github.com/NixOS/nixos-artwork |
 | steamos.png | SteamOS image, `/usr/share/pixmaps/steamos.png` |
 
 SVGs were rasterized to 256x256 PNG with transparency. Papirus: Copyright the

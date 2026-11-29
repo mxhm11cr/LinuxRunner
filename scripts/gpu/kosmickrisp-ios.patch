@@ -1,0 +1,48 @@
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index b02191c..7f5997d 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -13,6 +13,7 @@
+ #include <Metal/MTL4Counters.h>
+ #include <Metal/MTLCaptureManager.h>
+ #include <Metal/MTLDevice.h>
++#include <TargetConditionals.h>
+ 
+ /* Device creation */
+ mtl_device *
+@@ -21,7 +22,13 @@
+    mtl_device *device = nil;
+ 
+    @autoreleasepool {
++#if TARGET_OS_IPHONE
++      /* iOS has one GPU and no MTLCopyAllDevices. */
++      id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
++      NSArray<id<MTLDevice>> *devs = dev ? @[[dev autorelease]] : @[];
++#else
+       NSArray<id<MTLDevice>> *devs = [MTLCopyAllDevices() autorelease];
++#endif
+       uint32_t device_count = [devs count];
+       
+       for (uint32_t i = 0u; i < device_count; ++i) {
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index e12ee6b..1f1fd52 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -15,7 +15,17 @@
+ 
+ #if DETECT_OS_APPLE
+ #include <mach/mach_init.h>
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++/* iOS has no mach_vm.h; vm_map.h has the same calls with 64-bit addresses on arm64. */
++#include <mach/vm_map.h>
++#define mach_vm_address_t vm_address_t
++#define mach_vm_remap vm_remap
++#define mach_vm_map vm_map
++#define mach_vm_deallocate vm_deallocate
++#else
+ #include <mach/mach_vm.h>
++#endif
+ #endif /* DETECT_OS_APPLE */
+ 
+ VkResult

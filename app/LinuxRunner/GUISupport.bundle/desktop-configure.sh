@@ -9,15 +9,21 @@ mkdir -p "$base/config/openbox" "$base/config/lxpanel/LinuxRunner/panels" "$base
 put() { [ -e "$2" ] || { cp "$1" "$2.new"; chmod 600 "$2.new"; mv "$2.new" "$2"; }; }
 put desktop-openbox.xml "$base/config/openbox/rc.xml"
 put desktop-panel.conf "$base/config/lxpanel/LinuxRunner/panels/panel"
-# Some distributions ship xterm.desktop rather than Debian's launcher ID.
+# Some distributions ship xterm.desktop rather than Debian's launcher ID, and
+# NixOS keeps launchers in the Nix profile instead of /usr/share/applications.
 # Repair only an exact managed default; keep every customized panel intact.
 panel="$base/config/lxpanel/LinuxRunner/panels/panel"
-if [ ! -e /usr/share/applications/debian-xterm.desktop ] &&
-   [ -r /usr/share/applications/xterm.desktop ] &&
+apps=/usr/share/applications
+nix_apps=/nix/var/nix/profiles/default/share/applications
+[ -r "$apps/pcmanfm.desktop" ] || [ ! -r "$nix_apps/pcmanfm.desktop" ] || apps=$nix_apps
+terminal=debian-xterm.desktop
+[ -e "$apps/$terminal" ] || [ ! -r "$apps/xterm.desktop" ] || terminal=xterm.desktop
+if [ "$apps/$terminal" != /usr/share/applications/debian-xterm.desktop ] &&
    [ "$(sha256sum < "$panel")" = "$(sha256sum < desktop-panel.conf)" ]; then
- sed 's|id=/usr/share/applications/debian-xterm.desktop|id=/usr/share/applications/xterm.desktop|' "$panel" > "$panel.new"
+ sed -e "s|id=/usr/share/applications/debian-xterm.desktop|id=$apps/$terminal|" \
+     -e "s|id=/usr/share/applications/pcmanfm.desktop|id=$apps/pcmanfm.desktop|" "$panel" > "$panel.new"
  chmod 600 "$panel.new"; mv "$panel.new" "$panel"
- echo 'DESKTOP_CONFIG: managed panel terminal launcher resolved from installed desktop entry'
+ echo 'DESKTOP_CONFIG: managed panel launchers resolved from installed desktop entries'
 fi
 put desktop-theme.conf "$base/share/themes/LinuxRunner/openbox-3/themerc"
 # The 4:3 wallpaper left bars on the 16:9 desktop in "fit"; "crop" fills it.
@@ -85,7 +91,7 @@ echo "DESKTOP_CONFIG: version=1 destination=$base user_files=preserved result=PA
 desktop_distro=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '\"')
 # Explicit component defaults can also be generated without an Arch host.
 [ "${1:-}" != qt-x11 ] || desktop_distro=arch
-case "$desktop_distro" in arch|archarm)
+case "$desktop_distro" in arch|archarm|manjaro-arm|manjaro)
  mkdir -p "$base/config/lxqt" "$base/config/pcmanfm-qt/LinuxRunner-X11" "$base/share/applications"
  put desktop-qt-panel.conf "$base/config/lxqt/panel.conf"
  if [ ! -e "$base/config/pcmanfm-qt/LinuxRunner-X11/settings.conf" ]; then

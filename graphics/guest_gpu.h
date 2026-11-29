@@ -31,7 +31,9 @@
 #define LR_GPU_VIEWPORT 19u
 #define LR_GPU_FRAMEBUFFER 20u
 #define LR_GPU_INSTANCE_ATTRIBUTES 29u
-struct lr_gpu_instance_attributes {uint32_t instances,divisor[LR_GL_MAX_ATTRIBUTES],count[LR_GL_MAX_ATTRIBUTES];float value[LR_GL_MAX_ATTRIBUTES][64][4];};
+// Blender batches up to a few hundred UI widgets per instanced draw.
+#define LR_GPU_MAX_INSTANCES 256u
+struct lr_gpu_instance_attributes {uint32_t instances,divisor[LR_GL_MAX_ATTRIBUTES],count[LR_GL_MAX_ATTRIBUTES];float value[LR_GL_MAX_ATTRIBUTES][LR_GPU_MAX_INSTANCES][4];};
 #define LR_GPU_TYPED_DATA_BIT 32u // indexed/instance packets carry reflected int/uint bits; backend validates float fields
 #define LR_GPU_DRAW_INDEXED 28u // width=instances, height=index count; draw vertices followed by uint32 indices
 #define LR_GPU_COPY_INFO 27u // submissions=compute copies, readbacks=row blit commands, bytes=GPU copy bytes
@@ -45,7 +47,6 @@ struct lr_gpu_instance_attributes {uint32_t instances,divisor[LR_GL_MAX_ATTRIBUT
 struct lr_gpu_renderbuffer {uint32_t command,name,width,height,format,depth_bits;};
 #define LR_GPU_UNIFORM_BLOCK_INFO 25u // submissions=upload calls, bytes=upload payload bytes, gpu_nanoseconds=arena snapshot bytes (not time)
 #define LR_GPU_DRAW_INSTANCED 24u // width=instance count, existing draw payload unchanged
-#define LR_GPU_MAX_INSTANCES 64u
 #define LR_GPU_BLEND 23u
 struct lr_gpu_blend {uint32_t enabled,src_rgb,dst_rgb,src_alpha,dst_alpha,equation_rgb,equation_alpha;float color[4];};
 #define LR_GPU_QUERY_BLOCKS 21u
@@ -94,6 +95,7 @@ struct lr_gpu_raster_state {uint32_t scissor,color_mask,cull_face,front_face;int
 #define LR_GPU_RES_BIND 4u     // count colour ids (+masks), depth, stencil (0 = none); count 0 restores the companion
 #define LR_GPU_RES_CLEAR 5u    // whole image: clear[] (float formats), clear_bits[] (integer), clear_depth, clear_stencil
 #define LR_GPU_RES_DELETE 6u
+#define LR_GPU_RES_COPY 9u     // id=source, color[0]=destination, x,y=source and rect[0],rect[1]=destination (GL lower-left), width,height: exact texel copy, same format
 #define LR_GPU_RES_BLIT 8u     // id=source, color[0]=destination, rect=src x0,y0,x1,y1 dst x0,y0,x1,y1 (GL coords), min_filter, REGION=scissor
 #define LR_GPU_RES_SAMPLER 7u  // filters/wraps; refreshes the sampled copy after rendering
 #define LR_GPU_RES_FORMAT_DEPTH 0x8cacu    // GL_DEPTH_COMPONENT32F -> Depth32Float
@@ -138,6 +140,7 @@ struct lr_gpu_rectangle { int32_t x,y; uint32_t width,height; };
 #define LR_GPU_TEXTURE_STATE 2u
 #define LR_GPU_TEXTURE_STORAGE_CLEAR 3u
 // Legacy source-format markers; all eight-bit uploads carry four RGBA bytes.
+#define LR_GPU_LINK_RAW_BLOCKS 1u   /* request flag of LR_GPU_LINK_PROGRAM */
 #define LR_GPU_TEXTURE_FORMAT_R8 0x1903u
 #define LR_GPU_TEXTURE_FORMAT_RG8 0x8227u
 #define LR_GPU_TEXTURE_FORMAT_RGB8 0x1907u
@@ -235,6 +238,10 @@ struct lr_gpu_backend {
     int (*stencil_state)(void *,const struct lr_gpu_stencil_state *);
     int (*stencil_transfer)(void *,void *,unsigned,unsigned,unsigned);
     int (*resident)(void *,const struct lr_gpu_resident *,void *pixels,size_t pixel_bytes);
+    // LR_GPU_LINK_PROGRAM with LR_GPU_LINK_RAW_BLOCKS: the caller uploads uniform
+    // blocks as raw bytes and never reads their member reflection, so blocks with
+    // more members than LR_GL_MAX_BLOCK_MEMBERS link with a truncated member list.
+    int (*link_program_raw_blocks)(void *,struct lr_gl_link *);
 };
 // Register once, before guest execution. NULL leaves the device unavailable.
 void lr_gpu_install(const struct lr_gpu_backend *backend);

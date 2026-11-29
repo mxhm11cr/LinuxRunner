@@ -1,4 +1,5 @@
 #!/bin/sh
+[ ! -d /run/current-system/sw/bin ] || . "${0%/*}/nixos-path.sh"  # NixOS: commands live in Nix profiles
 set -eu
 cd "$(dirname "$0")"
 /bin/sh ./browser-preflight.sh "${1:-}"

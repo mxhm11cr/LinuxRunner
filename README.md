@@ -5,14 +5,15 @@
 <h2 align="center">Your iPhone. A Real Linux PC.</h2>
 <p align="center">ARM64 Linux applications. Full desktop environments. A workspace on an external display.</p>
 <p align="center">
-  <img src="assets/branding/version-badge.svg" alt="Version 1.1.2 · Build 910">
+  <img src="assets/branding/version-badge.svg" alt="Version 1.1.3 · Build 915">
   <img src="assets/branding/platform-badge.svg" alt="iOS and iPadOS">
   <a href="LICENSE.md"><img src="assets/branding/license-badge.svg" alt="GPL-3.0-covered application"></a>
 </p>
 <p align="center">
   <a href="https://github.com/mxhm11cr/LinuxRunner/releases">Download</a> ·
   <a href="#getting-started">Get started</a> ·
-  <a href="docs/releases/v1.1.2.md">What's new in 1.1.2</a> ·
+  <a href="docs/releases/v1.1.3.md">What's new in 1.1.3</a> ·
+  <a href="#self-hosting-and-modes">Self-hosting</a> ·
   <a href="docs/TROUBLESHOOTING.md">Help</a>
 </p>
 
@@ -70,7 +71,7 @@ LinuxRunner brings ARM64 Linux userspace to iPhone and iPad through a custom ins
 
 ## LinuxRunner Modes
 
-Six optional ways to use the Linux on your iPhone, in **Settings → General → LinuxRunner Modes**. Each mode is off until you install and start it.
+Optional ways to use the Linux on your iPhone, in **Settings → General → LinuxRunner Modes**, plus self-hosted servers and **Server Mode (24/7)**. Each mode is off until you install and start it. [Full guide: Self-Hosting and Modes](#self-hosting-and-modes)
 
 | Mode | What it does |
 | --- | --- |
@@ -79,7 +80,9 @@ Six optional ways to use the Linux on your iPhone, in **Settings → General →
 | **SSH Mode** | An SSH server on port 2222 for terminals, VS Code Remote-SSH and file transfer. |
 | **Liftoff** | Build web apps and preview them in Safari, or share them on Wi-Fi with a QR code. |
 | **Pocket Cloud** | Your iPhone as a Wi-Fi file server, reachable from Finder, Files, Windows and any browser. |
+| **Tailscale** | Reach your modes and servers from anywhere, privately, without a VPN profile. |
 | **Arcadia** | A retro game lab with RetroArch. No games are included. |
+| **Self-hosting** | Jellyfin, Plex, Audiobookshelf, Code Server, File Browser, Syncthing and new **Pi-hole**, with **Server Mode (24/7)**. |
 
 ## Your iPhone. Your Desktop.
 
@@ -97,18 +100,18 @@ Use **Desktop → Desktop Settings… → Display** for scaling and **Resolution
 
 AirPlay receiver behavior varies. Plain screen mirroring shows the same image and cannot provide an independent phone control surface. This is one Linux desktop output, not multiple extended guest monitors. Miracast-only receivers are unsupported. [Display and input guide](docs/NETWORKING_AND_DISPLAYS.md)
 
-## Inside 1.1.2
+## Inside 1.1.3
 
 | Capability | What it brings |
 | --- | --- |
-| **LinuxRunner Modes** | Agent Mode, RDP, SSH, Liftoff, Pocket Cloud and Arcadia, all optional. |
-| **Ten distributions** | Debian, Ubuntu, Pop!_OS, Zorin OS, Void Linux, Arch Linux ARM, Fedora, Kali, Alpine and experimental SteamOS ARM64. |
-| **Real desktops** | Zorin Desktop, Xfce, MATE, Cinnamon, Budgie, LXQt and KDE Plasma, plus experimental COSMIC and Wayland compositors. |
-| **Lighter window dragging** | The display bridge only forwards input while you drag; GPU readback once per displayed frame. |
-| **Metal graphics** | A virtual Linux GPU connects compatible Mesa workloads to Apple's GPU. |
-| **PC mode** | External displays refresh at the screen's own rate, up to 120 Hz. |
-| **Optional ARM64 JIT** | An additional execution path when the device permits it; the interpreter remains available. |
-| **Files and networking** | Import/export, shared folders, a Wi-Fi file server and remote access. |
+| **Blender on the GPU** | Blender's viewport draws on Apple's GPU through LinuxRunner's Mesa/Metal bridge: about **20 FPS** measured on an iPhone 16 Pro ([details](#blender-on-the-gpu)). |
+| **Vulkan and OpenGL 4.6 · Experimental** | Linux apps get Vulkan 1.4 (Mesa's Venus driver on KosmicKrisp, Mesa's Vulkan-on-Metal driver) and OpenGL 4.6 through Zink, on Arch, Manjaro, Fedora, openSUSE and NixOS. |
+| **Self-hosting** | Jellyfin, Plex, Audiobookshelf, Code Server, File Browser, Syncthing and new **Pi-hole**, each one tap to install and start. |
+| **Server Mode (24/7)** | Keeps the iPhone serving around the clock: screen awake, Linux in the background, services restarted after a relaunch, burn-in-safe screensaver. |
+| **Modes** | Agent Mode (Claude Code, Codex, OpenCode), RDP, SSH, Liftoff, Pocket Cloud (SMB/WebDAV NAS), Tailscale and Arcadia. |
+| **Linux desktops** | LinuxRunner Desktop, Xfce, LXQt, MATE, Cinnamon, Budgie, GNOME, COSMIC, i3, Enlightenment, Wayfire, Hyprland and KDE Plasma (availability depends on the distribution). |
+| **Optional ARM64 JIT** | Native translation when iOS permits it, with self-modifying-code fixes in this release; the interpreter remains available. |
+| **New distributions · Experimental** | **NixOS 26.05, Manjaro ARM, openSUSE Tumbleweed and Gentoo** join Debian, Arch Linux ARM, Fedora, Ubuntu, Pop!_OS, Zorin OS, Void, Kali, Alpine and SteamOS ARM64. |
 
 ## Supported Devices and Requirements
 
@@ -130,14 +133,18 @@ LinuxRunner supports ARM64 iPhone and iPad layouts, touch input, hardware keyboa
 | Distribution | Packages | Desktop experience | Status |
 | --- | --- | --- | --- |
 | **Debian GNU/Linux 13 ARM64** | `apt`, `dpkg` | LinuxRunner Desktop, Xfce, MATE, Cinnamon, Budgie, LXQt; experimental KDE Plasma and Wayfire | Recommended, widest application support |
-| **Ubuntu 24.04 ARM64 · Experimental** | `apt`, `dpkg` | Ubuntu GNOME, Xfce, MATE, Cinnamon, Budgie, i3 | Ubuntu Base |
-| **Zorin OS 18 · Experimental** | `apt`, `dpkg` | Zorin Desktop (default), Xfce | Ubuntu base with Zorin OS's repositories, themes and wallpaper |
-| **Pop!_OS 24.04 · Experimental** | `apt`, `dpkg` | Xfce (default); experimental COSMIC | Ubuntu base with System76's repository and look |
-| **Void Linux · Experimental** | `xbps` | Xfce | Independent, very light rolling release |
-| **Arch Linux ARM** | `pacman` | LinuxRunner Desktop, LXQt, Enlightenment, KDE Plasma, Wayfire; experimental Hyprland | Recommended for newer packages |
-| **Fedora Linux 44 ARM64** | `dnf`, `rpm` | Lightweight GTK/X11 desktop, KDE Plasma | Official userspace image. Sound is not yet qualified |
+| **Ubuntu 24.04 ARM64** | `apt`, `dpkg` | Ubuntu GNOME, Xfce, MATE, Cinnamon, Budgie, i3 | Ubuntu Base |
+| **Zorin OS 18** | `apt`, `dpkg` | Zorin Desktop (default), Xfce | Ubuntu base with Zorin OS's repositories, themes and wallpaper |
+| **Pop!_OS 24.04** | `apt`, `dpkg` | Xfce (default); experimental COSMIC | Ubuntu base with System76's repository and look |
+| **Void Linux** | `xbps` | Xfce | Independent, very light rolling release |
+| **Arch Linux ARM** | `pacman` | LinuxRunner Desktop, LXQt, Enlightenment, KDE Plasma, Wayfire; experimental Hyprland | Recommended for newer packages; Vulkan/Zink supported |
+| **Fedora Linux 44 ARM64** | `dnf`, `rpm` | Lightweight GTK/X11 desktop, KDE Plasma | Official userspace image; Vulkan/Zink supported. Sound is not yet qualified |
 | **Kali Linux 2026.3 ARM64** | `apt`, `dpkg` | Xfce, optional standard tool sets | Official root filesystem; large tool sets are slow to install |
 | **Alpine Linux 3.24 ARM64** | `apk` | Limited | Small terminal environment |
+| **NixOS 26.05 · New · Experimental** | `nix` | Xfce | Genuine NixOS with the Nix package manager; Vulkan/Zink supported |
+| **Manjaro ARM · New · Experimental** | `pacman` | Arch's desktops | Manjaro's repositories; Vulkan/Zink supported |
+| **openSUSE Tumbleweed · New · Experimental** | `zypper` | Xfce | openSUSE's rolling release; Vulkan/Zink supported |
+| **Gentoo · New · Experimental** | `emerge` | Terminal | Prebuilt binary packages |
 | **SteamOS ARM64 · Experimental** | `pacman` (inspection only) | Plasma X11 | Installed from Valve's recovery image. See below |
 
 **Fedora KDE Plasma** runs on the maintainer's iPhone. The managed Plasma session can use the virtual GPU for compositing; applications choose their own rendering path, and Plasma menus remain slow when hovering.
@@ -219,13 +226,83 @@ Compatible Linux graphics workloads can use this path:
 
 This lets supported Linux applications and compositors use the Apple GPU. It is separate from simply presenting the viewer with Metal, and does not accelerate every application or graphics API.
 
-**Check the renderer:** open **Settings → Graphics → Linux GPU Device** and look at **Active renderer**. **Automatic** starts the virtual GPU with Linux; if it cannot start, LinuxRunner uses software rendering and shows why. After changing the setting, fully close and reopen LinuxRunner. **Software Rendering** remains available for compatibility and can be considerably slower for demanding graphics.
+**Check the renderer:** open **Settings → Graphics → Linux GPU** and look at the active renderer. **Settings → Graphics → Applications** chooses how OpenGL applications draw: **GPU (Metal)** (recommended), **Vulkan (Zink)** where available, or **Software (Mesa)** for troubleshooting. **Automatic** starts the virtual GPU with Linux; if it cannot start, LinuxRunner uses software rendering and shows why. After changing the setting, fully close and reopen LinuxRunner. **Software Rendering** remains available for compatibility and can be considerably slower for demanding graphics.
 
 <p align="center"><a href="assets/screenshots/applications/freecad-metal-iphone.jpg"><img src="assets/screenshots/applications/freecad-metal-iphone.jpg" alt="FreeCAD running with Metal GPU selected in LinuxRunner on iPhone" width="280"></a></p>
 
 **FreeCAD** — captured with Metal GPU selected.
 
 **Physical-iPhone result:** the maintainer reports about **10 FPS with software rendering** and **55–60 FPS with Metal** on an **iPhone 16 Pro running iOS 27.2** during **Hyprland** testing. This is a reported observation, not a controlled benchmark; the counter/method and duration were not supplied. The Hyprland and FreeCAD captures also use GPU acceleration. The maintainer reports higher rates on other desktops; results vary by workload and presentation path. [Performance details](docs/PERFORMANCE.md)
+
+## Blender on the GPU
+
+Blender 4 and 5 run with their viewport drawn on the Apple GPU. LinuxRunner's Mesa/Metal bridge sends Blender's OpenGL draws to Metal and keeps textures and render targets on the GPU between draws; this release adds geometry-shader lines, integer outline textures, large uniform blocks, instancing, program point sizes, exact GPU texture copies and shared contexts, so every draw of the test scene now runs on Metal.
+
+**Measured on an iPhone 16 Pro (iOS 27.2): about 20 FPS in Blender** with GPU (Metal). Frame rate depends on the scene, the viewport size and the device.
+
+Use **Settings → Graphics → Applications → GPU (Metal)** (the default) and Debian or Arch.
+
+**And we are not done.** Blender performance is an active area of work: upcoming releases keep moving more of Blender's work onto the GPU and speeding up the JIT, aiming for smoother viewports and higher frame rates.
+
+## Vulkan and OpenGL 4.6 · Experimental
+
+LinuxRunner can give Linux applications **Vulkan 1.4**: the distribution's own Mesa **Venus** driver sends Vulkan commands through LinuxRunner's virtual GPU to **KosmicKrisp**, Mesa's Vulkan driver for Metal, built into the app. On top of it, Mesa's **Zink** driver runs OpenGL applications on Vulkan at **OpenGL 4.6**.
+
+**Linux Vulkan → Mesa Venus → virtio-gpu → virglrenderer (Venus) → KosmicKrisp → Apple Metal**
+
+1. Open a supported distribution: **Arch Linux ARM, Manjaro, Fedora, openSUSE or NixOS**.
+2. **Settings → Graphics → Vulkan**: turn it on and restart LinuxRunner. The card shows **Active** when Vulkan started.
+3. Optional: **Settings → Graphics → Applications → Vulkan (Zink)** runs OpenGL apps on Vulkan. LinuxRunner installs the distribution's Vulkan driver the first time.
+
+Requirements: **Metal 4** (an A14 or newer chip and iOS 26). If Vulkan cannot start, OpenGL keeps working through the Metal bridge and the card says why. Other distributions (including Debian 13, whose Mesa does not run Zink yet) keep the Metal path; the card explains this instead of offering the switch. Tested on the development Mac; iPhone results are being collected.
+
+## Self-Hosting and Modes
+
+**Settings → Modes** turns LinuxRunner into a pocket server and a set of ready-made workflows. Every mode is opt-in: nothing installs or starts until you tap it.
+
+### How it works
+
+- **Real upstream software.** Each mode installs the project's own build (official ARM64 releases or your distribution's packages) into the active Linux environment. No mock-ups, no cloud relay.
+- **Runs as your Linux user.** Services start as the Linux account you use (Pi-hole runs as root for its DNS port) with their data in your home folder, for example `~/.local/share/audiobookshelf`. Your media and files live in normal folders (`~/Media`, `~/Audiobooks`, `~/Sync`, `~/Projects`) that you can fill from **Files → LinuxRunner**, or point a mode at an external drive shared at `/mnt/…`.
+- **Reachable on your Wi-Fi.** Each card shows two addresses: `http://localhost:PORT` on this iPhone and `http://<iPhone Wi-Fi address>:PORT` for other devices on the same network, plus a QR code. Generated passwords are shown on the card and kept until you uninstall.
+- **From anywhere, privately.** Install **Tailscale** and every running mode is reachable from your other Tailscale devices, encrypted end to end, without a VPN profile on the iPhone.
+- **Live status.** Running/stopped/error, CPU use and logs (in the Desktop Report). **Stop**, **Restart** and **Uninstall** keep your data; uninstall removes only the server program.
+- **Background.** iOS pauses apps that are not on screen. Turn on **Settings → General → Keep Linux Running in Background** (a coarse, discarded location session; iOS shows its indicator) or use **Server Mode** below.
+
+### Self-hosted services
+
+| Service | Port | What it does |
+| --- | --- | --- |
+| **Jellyfin** | 8096 | Stream films, shows and music from `~/Media` to Jellyfin apps and browsers. Software transcoding on the CPU, so direct play works best. Debian/Ubuntu family. |
+| **Plex Media Server** | 32400 | Plex's official ARMv8 server (free Plex account needed); claim it once from this iPhone, then Plex apps find it on the Wi-Fi. |
+| **Audiobookshelf** | 13378 | Audiobooks and podcasts with progress sync; the Audiobookshelf iPhone/Android apps connect to it. Now starts in about 30 seconds instead of several minutes (its FFmpeg is fetched once at install). |
+| **Code Server** | 8090 | VS Code in Safari on this iPhone or a computer, opening `~/Projects`, password protected. Extensions from Open VSX. |
+| **File Browser** | 8082 | Upload, download, edit and share your Linux files from any browser; admin password shown on the card. |
+| **Syncthing** | 8384 | Keep `~/Sync` (or any folder) in sync with your computers; web interface protected with a generated password. |
+| **Pi-hole** · new | 8053 (web), 53 (DNS) | Network-wide ad and tracker blocking from Pi-hole's official releases, with Steven Black's hosts list (about 80,000 domains). Point a device's DNS at the iPhone's Wi-Fi address. DHCP stays off; your router keeps handing out addresses. The card shows whether iOS let LinuxRunner listen on port 53 for other devices; the web interface works either way. |
+
+### Modes
+
+| Mode | What it does |
+| --- | --- |
+| **Agent Mode** | Installs Node.js, git, ripgrep and Python, then **Claude Code, Codex CLI and OpenCode**. Open Agent Terminal starts them in `~/Projects`; each signs in with your own account (LinuxRunner never sees your keys). |
+| **RDP Mode** | Shares the open desktop with Remote Desktop clients (Windows, Windows App on Mac/iPad/Android, Remmina) on port 3389, with a per-session password. |
+| **SSH Mode** | OpenSSH on port 2222 for terminals, VS Code Remote-SSH, scp, rsync and SFTP; sign in with a Linux user's password (root login refused). |
+| **Liftoff** | Python, Node.js and git; serves `~/Sites` on port 8080 with a QR code. Any dev server on `0.0.0.0` is reachable the same way. |
+| **Pocket Cloud** | Your iPhone as a Wi-Fi NAS: SMB (Finder, Windows Explorer, Files app) and WebDAV on port 8081, with a fixed user and password. |
+| **Tailscale** | Joins the iPhone to your tailnet in userspace mode, so every running mode is reachable from anywhere. |
+| **Arcadia** | RetroArch with classic-console cores; play in the desktop with a Bluetooth controller or keyboard (bring your own legally obtained games). |
+
+### Server Mode (24/7)
+
+At the top of the self-hosting list, **Server Mode** prepares an iPhone that stays on a charger as a home server:
+
+- **Stays on:** keeps the screen awake while LinuxRunner is open (iOS never pauses an app on screen) and turns on Keep Linux Running in Background for when you leave it.
+- **Comes back:** services that were running start again automatically after LinuxRunner restarts, one after another once Linux is up.
+- **Burn-in protection:** after 1, 2, 5 or 10 minutes without a touch, a black screensaver shows a dim clock, the running services, the Wi-Fi address, battery and temperature, moving every 20 seconds so no pixel stays lit, at the lowest brightness. Touch to return.
+- **Watches the device:** battery level and charging state, thermal state, and a warning when the charger is unplugged.
+
+Tips for a phone that stays plugged in: turn on **iOS Settings → Battery → Charging → 80% Limit** (or Optimized Charging), keep it cool and out of a case, prefer Wi-Fi, and use **Guided Access** to keep LinuxRunner on screen.
 
 ## JIT When You Want It. Interpreter When You Don’t.
 
@@ -237,7 +314,7 @@ Availability depends on OS restrictions, signing and the activation method. If p
 
 ## A Better ARM64 Runtime
 
-Version 1.1.0 improves NEON comparisons/pairwise operations, exclusive-store handling and dirty-page filtering. It adds JIT translations for ARMv8 AES and SHA instructions, advertises validated PMULL/SHA1/SHA2/CRC32 capabilities, and fixes vector RBIT and JIT memory-offset correctness. These changes reduce covered instruction failures and improve execution for compatible software.
+Version 1.1.3 fixes the JIT's handling of self-modifying code (JavaScript engines, Java, LuaJIT), translates more instructions natively (exclusive loads/stores, memset's DC ZVA, floating-point conversions) and answers Linux network and capability queries the way Linux does. Earlier releases improved NEON comparisons/pairwise operations, exclusive-store handling and dirty-page filtering, added JIT translations for ARMv8 AES and SHA instructions, advertised validated PMULL/SHA1/SHA2/CRC32 capabilities and fixed vector RBIT and JIT memory-offset correctness. These changes reduce covered instruction failures and improve execution for compatible software.
 
 [Recorded interpreter and JIT comparisons](docs/PERFORMANCE.md) include workload details, ranges and cases where JIT translation overhead is slower.
 
@@ -315,10 +392,10 @@ Use [Troubleshooting](docs/TROUBLESHOOTING.md) before reinstalling an environmen
 
 ## Build from Source
 
-Most users install the IPA. Developers should follow [Building](docs/BUILDING.md), including the additional pinned graphics dependencies for the Metal-enabled variant. The build is **1.1.1 (905)** with bundle identifier `dev.linuxrunner.app`.
+Most users install the IPA. Developers should follow [Building](docs/BUILDING.md), including the additional pinned graphics dependencies for the Metal-enabled variant. This release is **1.1.3 (915)** with bundle identifier `dev.linuxrunner.app`; `scripts/gpu/build-ios-venus.sh` builds the experimental Vulkan pieces.
 
 ## License and Acknowledgments
 
 Maintained by **Leminos ([mxhm11cr](https://github.com/mxhm11cr))**. LinuxRunner derives from [iSH](https://github.com/ish-app/ish), by Theodore Dubois and contributors, through [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), by Rui Carmo and contributors.
 
-The combined application is GPL-3.0-covered. Preserve upstream contribution-specific terms, attribution and the App Store terms in [LICENSE.md](LICENSE.md) and [LICENSE.IOS](LICENSE.IOS). Graphics, terminals, fonts, Linux distributions, desktops and applications retain their own licenses and authorship. In particular, Metal integration uses Mesa/virgl, virglrenderer, libepoxy and ANGLE. [Third-party notices](THIRD_PARTY_NOTICES.md)
+The combined application is GPL-3.0-covered. Preserve upstream contribution-specific terms, attribution and the App Store terms in [LICENSE.md](LICENSE.md) and [LICENSE.IOS](LICENSE.IOS). Graphics, terminals, fonts, Linux distributions, desktops and applications retain their own licenses and authorship. In particular, Metal integration uses Mesa/virgl, virglrenderer, libepoxy and ANGLE, and the experimental Vulkan path uses Mesa's KosmicKrisp and Venus. [Third-party notices](THIRD_PARTY_NOTICES.md)

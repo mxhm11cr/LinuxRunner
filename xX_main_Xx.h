@@ -132,7 +132,9 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
         fs_chdir(current->fs, pwd);
     }
 
-    char argv_copy[4096];
+    // Same bound as the kernel's execve (ARGV_MAX, 32 pages): a long
+    // "sh -c <script>" boot command must not be refused at 4 KB.
+    static char argv_copy[32 * 4096];
     int i = optind;
     size_t p = 0;
     size_t exec_argc = 0;

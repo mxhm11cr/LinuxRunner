@@ -16,7 +16,7 @@
 #include "asbestos/guest-arm64/jit.h"
 #endif
 
-static void halt_system(void);
+static void halt_system(int status);
 static void waitid_decode_status(struct siginfo_ *info);
 
 // Weak default: overridden by main.c in CLI builds.
@@ -44,6 +44,7 @@ static bool exit_tgroup(struct task *task) {
 }
 
 void (*exit_hook)(struct task *task, int code) = NULL;
+void (*halt_hook)(int status) = NULL;
 
 #ifdef GUEST_ARM64
 extern void arm64_fusion_stats_dump_if_enabled(void);
@@ -224,7 +225,7 @@ noreturn void do_exit(int status) {
                    current->pid, leader->pid, status);
             if (exit_hook != NULL)
                 exit_hook(leader, final_status);
-            halt_system();
+            halt_system(final_status);
         } else {
             leader->zombie = true;
             notify(&parent->group->child_exit);
@@ -434,7 +435,7 @@ noreturn void do_exit_group(int status) {
 }
 
 // always called from init process
-static void halt_system(void) {
+static void halt_system(int status) {
     int max_iterations = 10; // Timeout: wait maximum 10 seconds
     for (int state = 0; state < 3; state++) {
         int tasks_found = 0;
@@ -450,7 +451,10 @@ static void halt_system(void) {
                     deliver_signal(task, SIGKILL_, SIGINFO_NIL);
                     break;
                 case 2:
-                    pthread_kill(task->thread, SIGTERM);
+                    // A host SIGTERM ends the whole host process: only where
+                    // that is the intent (no halt_hook, command line).
+                    if (halt_hook == NULL)
+                        pthread_kill(task->thread, SIGTERM);
                 }
             }
         }
@@ -479,6 +483,13 @@ static void halt_system(void) {
     extern void restore_termios(void);
     restore_termios();
 
+    // An app must not die with its guest: a distribution whose init fails
+    // otherwise ends the app at every launch, so nobody can reach Settings.
+    if (halt_hook != NULL) {
+        printk("GUEST_SHUTDOWN: system halted (init status=%d); host process continues\n", status);
+        halt_hook(status);
+        return;
+    }
     printk("GUEST_SHUTDOWN: exiting host process\n");
 
     // Force exit the entire host process. Orphaned guest threads

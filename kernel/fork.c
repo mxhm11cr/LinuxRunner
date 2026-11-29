@@ -401,8 +401,20 @@ void vfork_notify(struct task *task) {
 // namespace; the caller gains the full capability set inside it.
 int_t sys_unshare(dword_t flags) {
     STRACE("unshare(%#x)", flags);
+    if (flags & ~(CLONE_FS_ | CLONE_NEWUSER_)) return _EINVAL;
+    // CLONE_FS: this thread gets its own working directory, root and umask
+    // (a copy, as clone without CLONE_FS gives a child). Nix's daemon and
+    // builders call it before changing directory per thread. CLONE_NEWUSER
+    // implies it on Linux, so it is done first.
+    if ((flags & (CLONE_FS_ | CLONE_NEWUSER_)) && current->fs->refcount > 1) {
+        struct fs_info *copy = fs_info_copy(current->fs);
+        if (copy == NULL) return _ENOMEM;
+        struct fs_info *old = current->fs;
+        current->fs = copy;
+        fs_info_release(old);
+    }
+    if (!(flags & CLONE_NEWUSER_)) return 0;
     if (!userns_enabled()) return _ENOSYS;
-    if (flags != CLONE_NEWUSER_) return _EINVAL;
     lock(&pids_lock);
     bool single = list_size(&current->group->threads) <= 1;
     unlock(&pids_lock);

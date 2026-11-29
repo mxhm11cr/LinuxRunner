@@ -61,6 +61,11 @@ extern "C" {
 void *lr_glsl_compile(unsigned stage,const char *source,char *log);
 void lr_glsl_shader_destroy(void *shader);
 void *lr_glsl_link(void *vertex,void *fragment,struct lr_gl_link *reflection);
+// Nonzero for the calling thread: translate arrays as plain MSL arrays (retry path).
+extern _Thread_local int lr_glsl_native_arrays;
+// Nonzero for the calling thread: blocks past LR_GL_MAX_BLOCK_MEMBERS keep the
+// first members only (callers that upload raw block bytes; see LR_GPU_LINK_RAW_BLOCKS).
+extern _Thread_local int lr_glsl_raw_blocks;
 void lr_glsl_blocks(void *program,struct lr_gl_blocks *reflection);
 void lr_glsl_uniform_extents(void *program,struct lr_gl_uniform_extents *reflection);
 void lr_glsl_storages(void *program,struct lr_gl_storages *reflection);

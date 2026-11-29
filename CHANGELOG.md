@@ -2,6 +2,23 @@
 
 User-visible changes follow Added / Changed / Fixed / Known Issues.
 
+## [1.1.3] — 2026-11-29 (Build 915)
+
+### Added
+- Blender on the GPU: about 20 FPS measured on an iPhone 16 Pro (iOS 27.2); Blender performance work continues.
+- Vulkan 1.4 and OpenGL 4.6 (Zink) on Arch Linux ARM, Manjaro, Fedora, openSUSE and NixOS · Experimental.
+- Server Mode (24/7) with a burn-in-safe screensaver; Pi-hole; faster self-hosted services.
+- New distributions · Experimental: NixOS, Manjaro ARM, openSUSE Tumbleweed and Gentoo.
+
+### Changed
+- Ubuntu, Pop!_OS, Zorin OS and Void Linux are no longer experimental.
+
+### Fixed
+- JIT: stale code after self-modifying code, a crash translating very large blocks.
+- Linux-compatible netlink queries, capability-based user switching, empty /dev/shm at start.
+
+Full notes: [docs/releases/v1.1.3.md](docs/releases/v1.1.3.md)
+
 ## [1.1.1] — 2026-11-08 (Build 905)
 
 Full release notes: [docs/releases/v1.1.1.md](docs/releases/v1.1.1.md).

@@ -1,6 +1,7 @@
 # Shared X11 server discovery. Never substitute another distro's Mesa libraries.
 lr_xorg_binary() {
-    for lr_xorg in /usr/lib/xorg/Xorg /usr/lib/Xorg /usr/libexec/Xorg; do
+    # NixOS: Xorg from the Nix profile (nixos-profile.sh installs it there).
+    for lr_xorg in /usr/lib/xorg/Xorg /usr/lib/Xorg /usr/libexec/Xorg /nix/var/nix/profiles/default/bin/Xorg; do
         if [ -x "$lr_xorg" ]; then printf '%s\n' "$lr_xorg"; return 0; fi
     done
     return 1

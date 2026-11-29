@@ -537,6 +537,7 @@ static int pt_map_accounted(struct mem *mem, page_t start, pages_t pages,
         .page_pool = pool,
         .size = pages * PAGE_SIZE + offset,
         .mapping_offset = offset,
+        .host_fd = -1,
 
 #if LEAK_DEBUG
         .pid = current ? current->pid : 0,
@@ -582,6 +583,7 @@ void data_release(struct data *data) {
             unlock(&data->fd->memfd->lock);
         }
         if (data->fd) fd_close(data->fd);
+        if (data->host_fd >= 0) close(data->host_fd);
         free(data);
     }
 }

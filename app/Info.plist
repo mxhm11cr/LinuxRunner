@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).linuxtask.*</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -23,6 +27,10 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>stikdebug</string>
+		<string>sidestore</string>
+		<string>altstore</string>
+		<string>apple-magnifier</string>
+		<string>localdevvpn</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
@@ -38,8 +46,17 @@
 	<string>$(LINUXRUNNER_SOURCE_COMMIT)</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Connect Arduino, ESP32 and other boards that offer a Bluetooth serial (UART) link, so Linux programs can use them as /dev/ttyBLE serial ports.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing._tcp</string>
+		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_smb._tcp</string>
+		<string>_webdav._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Linux programs can take a photo with the iphone photo command; you take each photo yourself.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Allow Linux applications to connect to computers and services on your local network.</string>
+	<string>Allow Linux applications to connect to computers and services on your local network, and pair LinuxRunner with this device for JIT.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Linux programs you run (/dev/location) can read your location, and "Keep Linux Running in Background" uses a coarse location session so Linux keeps running while you use other apps. Your location is not stored or sent by LinuxRunner.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
@@ -100,10 +117,6 @@
 			</array>
 		</dict>
 	</dict>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).linuxtask.*</string>
-	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

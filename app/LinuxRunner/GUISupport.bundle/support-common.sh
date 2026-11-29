@@ -7,6 +7,14 @@ SUPPORT_VERSION=$(cat support-version 2>/dev/null || true)
 # scripts (apt-unattended.conf); the user's own terminal apt is unaffected.
 if [ -r "$SUPPORT_DIR/apt-unattended.conf" ] && [ -z "${APT_CONFIG:-}" ]; then export APT_CONFIG="$SUPPORT_DIR/apt-unattended.conf"; fi
 support_fail() { echo "$1: result=FAIL reason=$2"; exit "${3:-1}"; }
+# The iphone command (iPhone notifications, haptics, share sheet, camera…) for
+# every Linux user: a copy in /usr/local/bin, and a request folder every user
+# can reach (the rest of the support folder stays read-only).
+if [ "$(id -u)" = 0 ] && [ -f "$SUPPORT_DIR/iphone.sh" ]; then
+    cmp -s "$SUPPORT_DIR/iphone.sh" /usr/local/bin/iphone 2>/dev/null || { mkdir -p /usr/local/bin && cp "$SUPPORT_DIR/iphone.sh" /usr/local/bin/iphone.new && chmod 755 /usr/local/bin/iphone.new && mv -f /usr/local/bin/iphone.new /usr/local/bin/iphone; } 2>/dev/null
+    chmod a+x /home/mobile /home/mobile/Downloads "${SUPPORT_DIR%/*}" "$SUPPORT_DIR" 2>/dev/null
+    mkdir -p "$SUPPORT_DIR/iphone-requests" 2>/dev/null && chmod 1777 "$SUPPORT_DIR/iphone-requests" 2>/dev/null
+fi
 verify_resources() {
     [ -n "$SUPPORT_VERSION" ] || support_fail SUPPORT_DEPLOY version-missing
     echo "SUPPORT_DEPLOY: version=$SUPPORT_VERSION destination=$SUPPORT_DIR"

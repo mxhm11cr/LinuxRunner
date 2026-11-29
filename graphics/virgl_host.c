@@ -43,6 +43,28 @@ static struct iovec **backing;   // per resource handle: virglrenderer keeps the
 static uint32_t backing_count;
 
 static void on_fence(void *cookie, uint32_t fence) { (void) cookie; if (fence > fence_done) fence_done = fence; }
+// Per-context fences (Venus rings): context_fence_wait issues one and waits
+// for this callback. Fence ids are unique across contexts and rings and each
+// ring signals in order, so the highest id signalled per (ctx, ring) suffices.
+#define CONTEXT_FENCE_SLOTS 64
+static struct { uint32_t ctx, ring; _Atomic uint64_t done; } context_fences[CONTEXT_FENCE_SLOTS];
+static _Atomic uint64_t context_fence_issued;
+static void on_context_fence(void *cookie, uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id) {
+    (void) cookie;
+    for (int i = 0; i < CONTEXT_FENCE_SLOTS; i++)
+        if (context_fences[i].ctx == ctx_id && context_fences[i].ring == ring_idx) {
+            if (fence_id > context_fences[i].done) context_fences[i].done = fence_id;
+            return;
+        }
+}
+// Venus: Vulkan contexts on the host's Vulkan driver (KosmicKrisp on Metal),
+// served by virglrenderer's render server in a thread of this process (no
+// fork/exec). Opt-in while experimental: LINUXRUNNER_VENUS=1.
+#define VIRTGPU_CAPSET_VIRGL 1
+#define VIRTGPU_CAPSET_VIRGL2 2
+#define VIRTGPU_CAPSET_VENUS 4
+static uint32_t capsets;
+static bool venus_requested(void) { const char *v = getenv("LINUXRUNNER_VENUS"); return v && v[0] == '1'; }
 static virgl_renderer_gl_context on_create_context(void *cookie, int scanout, struct virgl_renderer_gl_ctx_param *p) {
     (void) cookie; (void) scanout;
     const EGLint attributes[] = {EGL_CONTEXT_MAJOR_VERSION, p->major_ver, EGL_CONTEXT_MINOR_VERSION, p->minor_ver, EGL_NONE};
@@ -60,6 +82,7 @@ static int on_make_current(void *cookie, int scanout, virgl_renderer_gl_context 
 static struct virgl_renderer_callbacks callbacks = {
     .version = 1, .write_fence = on_fence, .create_gl_context = on_create_context,
     .destroy_gl_context = on_destroy_context, .make_current = on_make_current,
+    .write_context_fence = on_context_fence,
 };
 
 // ---- GPU thread ----------------------------------------------------------------
@@ -100,7 +123,23 @@ static void *gpu_main(void *unused) {
                 timer_queries_supported = timestamp_error == GL_NO_ERROR && elapsed_error == GL_NO_ERROR && timestamp > 0 && elapsed > 0;
             }
             fprintf(stderr, "VIRGL_HOST: timer queries timestamp_bits=%d elapsed_bits=%d supported=%s\n", timestamp, elapsed, timer_queries_supported ? "yes" : "no");
-            ok = virgl_renderer_init(&cookie, VIRGL_RENDERER_USE_GLES, &callbacks) == 0;
+            int flags = VIRGL_RENDERER_USE_GLES;
+            if (venus_requested()) { flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER; callbacks.version = 3; }
+            ok = virgl_renderer_init(&cookie, flags, &callbacks) == 0;
+            if (!ok && (flags & VIRGL_RENDERER_VENUS)) {
+                // Renderer without Venus (or no host Vulkan driver): keep OpenGL.
+                fprintf(stderr, "VIRGL_HOST: Venus unavailable; OpenGL (virgl) only\n");
+                virgl_renderer_cleanup(&cookie);
+                callbacks.version = 1;
+                ok = virgl_renderer_init(&cookie, VIRGL_RENDERER_USE_GLES, &callbacks) == 0;
+            }
+            if (ok) {
+                uint32_t version = 0, size = 0;
+                capsets = 1u << VIRTGPU_CAPSET_VIRGL | 1u << VIRTGPU_CAPSET_VIRGL2;
+                virgl_renderer_get_cap_set(VIRTGPU_CAPSET_VENUS, &version, &size);
+                if (size) capsets |= 1u << VIRTGPU_CAPSET_VENUS;   // Venus reports version 0
+                fprintf(stderr, "VIRGL_HOST: capsets %#x venus=%s\n", capsets, capsets & 1u << VIRTGPU_CAPSET_VENUS ? "yes" : "no");
+            }
         }
     }
     fprintf(stderr, "VIRGL_HOST: EGL %d.%d (%s) renderer=%s init=%s\n", major, minor,
@@ -196,7 +235,8 @@ struct op { int result; uint32_t a, b, c, d, e; const void *data; void *out; siz
 static void do_caps(void *p) {
     struct op *o = p; uint32_t max_version = 0, max_size = 0;
     virgl_renderer_get_cap_set(o->a, &max_version, &max_size);
-    if (!max_version || o->b > max_version) { o->result = -1; return; }
+    // Venus's capability set has only version 0; the others start at 1.
+    if (!max_size || (!max_version && o->a != VIRTGPU_CAPSET_VENUS) || o->b > max_version) { o->result = -1; return; }
     void *caps = calloc(1, max_size);
     if (!caps) { o->result = -1; return; }
     virgl_renderer_fill_caps(o->a, o->b, caps);
@@ -214,7 +254,11 @@ static void do_context_create(void *p) {
     if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRGL_HOST: context %u -> %d\n", o->a, o->result);
 }
 static int context_create(uint32_t ctx, const char *name) { struct op o = {.a = ctx, .name = name}; on_gpu(do_context_create, &o); return o.result; }
-static void do_context_destroy(void *p) { virgl_renderer_context_destroy(((struct op *) p)->a); }
+static void do_context_destroy(void *p) {
+    uint32_t ctx = ((struct op *) p)->a;
+    virgl_renderer_context_destroy(ctx);
+    for (int i = 0; i < CONTEXT_FENCE_SLOTS; i++) if (context_fences[i].ctx == ctx) context_fences[i].ctx = 0;
+}
 static void context_destroy(uint32_t ctx) { struct op o = {.a = ctx}; on_gpu(do_context_destroy, &o); }
 static void do_resource_create(void *p) {
     struct op *o = p; const struct lr_virgl_resource_args *a = o->args;
@@ -300,7 +344,83 @@ static uint32_t resource_texture(uint32_t handle, uint32_t *width, uint32_t *hei
     struct op o = {.a = handle, .outp = width, .outq = height}; on_gpu(do_texture, &o); return (uint32_t) o.result;
 }
 
-static const struct lr_virgl_backend backend = {
+static void do_context_capset(void *p) {
+    struct op *o = p;
+    o->result = virgl_renderer_context_create_with_flags(o->a, o->b, (uint32_t) strlen(o->name), o->name);
+    if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRGL_HOST: context %u capset %u -> %d\n", o->a, o->b, o->result);
+}
+static int context_create_capset(uint32_t ctx, uint32_t capset, const char *name) {
+    if (!(capsets & 1u << capset)) return -1;
+    struct op o = {.a = ctx, .b = capset, .name = name}; on_gpu(do_context_capset, &o); return o.result;
+}
+struct blob_op { int result; uint32_t ctx, handle, blob_mem, blob_flags, dwords; uint64_t blob_id, size; const void *commands; int fd; };
+static void do_blob(void *p) {
+    struct blob_op *o = p;
+    o->fd = -1;
+    if (o->dwords && (o->result = virgl_renderer_submit_cmd((void *) o->commands, (int) o->ctx, (int) o->dwords))) return;
+    struct virgl_renderer_resource_create_blob_args args = {.res_handle = o->handle, .ctx_id = o->ctx,
+        .blob_mem = o->blob_mem, .blob_flags = o->blob_flags, .blob_id = o->blob_id, .size = o->size};
+    if ((o->result = virgl_renderer_resource_create_blob(&args))) {
+        if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRGL_HOST: blob %u id %llu create failed %d\n", o->handle, (unsigned long long) o->blob_id, o->result);
+        return;
+    }
+    if (o->blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) {
+        uint32_t type = 0; int fd = -1;
+        // Only host shared memory can back the guest mapping (macOS Venus
+        // allocates host-visible Vulkan memory as shm wrapped in an MTLBuffer).
+        int exported = virgl_renderer_resource_export_blob(o->handle, &type, &fd);
+        if (exported || type != VIRGL_RENDERER_BLOB_FD_TYPE_SHM) {
+            if (getenv("LR_VIRGL_TRACE")) fprintf(stderr, "VIRGL_HOST: blob %u export %d type %u (shared memory needed)\n", o->handle, exported, type);
+            if (fd >= 0) close(fd);
+            virgl_renderer_resource_unref(o->handle);
+            o->result = -1;
+            return;
+        }
+        o->fd = fd;
+    }
+    if (getenv("LR_VIRGL_TRACE"))
+        fprintf(stderr, "VIRGL_HOST: blob %u ctx %u mem %u flags %#x id %llu size %llu fd %d -> %d\n", o->handle, o->ctx,
+            o->blob_mem, o->blob_flags, (unsigned long long) o->blob_id, (unsigned long long) o->size, o->fd, o->result);
+}
+static int resource_create_blob(uint32_t ctx, uint32_t handle, uint32_t blob_mem, uint32_t blob_flags,
+                                uint64_t blob_id, uint64_t size, const void *commands, uint32_t dwords, int *fd) {
+    struct blob_op o = {.ctx = ctx, .handle = handle, .blob_mem = blob_mem, .blob_flags = blob_flags,
+        .blob_id = blob_id, .size = size, .commands = commands, .dwords = dwords};
+    on_gpu(do_blob, &o);
+    *fd = o.fd;
+    return o.result;
+}
+
+// Venus context fence: issued after everything already submitted on the ring,
+// then awaited without holding the GPU thread (other guest threads keep
+// submitting). 0 once the host finished that work.
+static void do_context_fence(void *p) {
+    struct op *o = p; int slot = -1, free_slot = -1;
+    for (int i = 0; i < CONTEXT_FENCE_SLOTS; i++) {
+        if (context_fences[i].ctx == o->a && context_fences[i].ring == o->b) { slot = i; break; }
+        if (!context_fences[i].ctx && free_slot < 0) free_slot = i;
+    }
+    if (slot < 0 && free_slot < 0) { o->result = -1; return; }
+    if (slot < 0) { slot = free_slot; context_fences[slot].ring = o->b; context_fences[slot].done = 0; context_fences[slot].ctx = o->a; }
+    o->offset = ++context_fence_issued; o->c = (uint32_t) slot;
+    o->result = virgl_renderer_context_create_fence(o->a, 0, o->b, o->offset);
+    virgl_renderer_poll();
+}
+static void do_poll(void *p) { (void) p; virgl_renderer_poll(); }
+static int context_fence_wait(uint32_t ctx, uint32_t ring) {
+    struct op o = {.a = ctx, .b = ring}; on_gpu(do_context_fence, &o);
+    if (o.result) { fprintf(stderr, "VIRGL_HOST: context fence creation failed: ctx %u ring %u -> %d\n", ctx, ring, o.result); return o.result; }
+    for (unsigned spins = 0; context_fences[o.c].done < o.offset; spins++) {
+        if (spins > 600000) {   // ~30 s: report a hung ring instead of blocking the guest forever
+            fprintf(stderr, "VIRGL_HOST: context fence %llu on ctx %u ring %u timed out\n", (unsigned long long) o.offset, ctx, ring);
+            return -1;
+        }
+        usleep(50); on_gpu(do_poll, NULL);
+    }
+    return 0;
+}
+
+static struct lr_virgl_backend backend = {
     .get_caps = get_caps, .context_create = context_create, .context_destroy = context_destroy,
     .resource_create = resource_create, .resource_unref = resource_unref, .context_attach = context_attach,
     .submit = submit, .transfer = transfer, .resource_texture = resource_texture,
@@ -333,5 +453,11 @@ const struct lr_virgl_backend *lr_virgl_host_start(void) {
     bool ok = init_ok;
     pthread_mutex_unlock(&slot_lock);
     host_started = ok;
+    if (ok && (capsets & 1u << VIRTGPU_CAPSET_VENUS)) {
+        backend.capsets = capsets;
+        backend.context_create_capset = context_create_capset;
+        backend.resource_create_blob = resource_create_blob;
+        backend.context_fence_wait = context_fence_wait;
+    }
     return ok ? &backend : NULL;
 }

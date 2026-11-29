@@ -27,6 +27,19 @@ struct lr_virgl_backend {
                     uint32_t layer_stride, const struct lr_virgl_box *box, uint64_t offset);
     // Host GPU texture backing a resource (presentation); 0 if none.
     uint32_t (*resource_texture)(uint32_t handle, uint32_t *width, uint32_t *height);
+    // Venus (Vulkan) support; all NULL/0 when the renderer was started without it.
+    // Capability sets the renderer offers, as a bit mask of virtio-gpu capset ids.
+    uint32_t capsets;
+    // A context for one capability set (virtio-gpu CONTEXT_INIT).
+    int (*context_create_capset)(uint32_t ctx_id, uint32_t capset_id, const char *name);
+    // Blob resource (RESOURCE_CREATE_BLOB): optional context commands first, then
+    // the blob. A mappable blob returns its host shared memory as a new file
+    // descriptor in *fd (the caller owns it); otherwise *fd is -1.
+    int (*resource_create_blob)(uint32_t ctx_id, uint32_t handle, uint32_t blob_mem, uint32_t blob_flags,
+                                uint64_t blob_id, uint64_t size, const void *commands, uint32_t dwords, int *fd);
+    // Waits until the host finished everything submitted so far on a Venus
+    // context's ring (a context fence); 0 on completion. NULL: not offered.
+    int (*context_fence_wait)(uint32_t ctx_id, uint32_t ring_idx);
 };
 
 // Installed once by the host driver before guests run; NULL keeps the virtio-gpu node absent.

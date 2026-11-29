@@ -3,8 +3,8 @@
 #include "XtermRenderer.xcconfig"
 
 // ARM64 app release version, independent of inherited non-ARM64 targets.
-MARKETING_VERSION = 1.1.2
-CURRENT_PROJECT_VERSION = 910
+MARKETING_VERSION = 1.1.3
+CURRENT_PROJECT_VERSION = 915
 LINUXRUNNER_DIAGNOSTIC = NO
 
 // LinuxRunner identity and native environment manager. Override root bundle
@@ -26,7 +26,10 @@ LINUXRUNNER_JIT_DEFINES_YES = LINUXRUNNER_JIT_BUILD=1 ISH_JIT=1
 LINUXRUNNER_VIRGL = NO
 LINUXRUNNER_VIRGL_DEFINES_YES = LINUXRUNNER_VIRGL_BUILD=1 EGL_EGLEXT_PROTOTYPES=1
 LINUXRUNNER_GPU_DEPS = $(SRCROOT)/build/gpu/$(PLATFORM_NAME)
-LINUXRUNNER_VIRGL_LDFLAGS_YES = "$(LINUXRUNNER_GPU_DEPS)/lib/libvirglrenderer.a" "$(LINUXRUNNER_GPU_DEPS)/lib/libepoxy.a" -Wl,-force_load,"$(LINUXRUNNER_GPU_DEPS)/lib/libangle.a" -Wl,-export_dynamic -framework IOSurface -framework QuartzCore -framework CoreGraphics
+// LINUXRUNNER_VIRGL_LIBRARY: a virglrenderer with Venus (scripts/gpu/build-ios-venus.sh)
+// for builds that embed KosmicKrisp.framework (scripts/build-ipa.sh, LINUXRUNNER_VENUS_DEPS).
+LINUXRUNNER_VIRGL_LIBRARY = $(LINUXRUNNER_GPU_DEPS)/lib/libvirglrenderer.a
+LINUXRUNNER_VIRGL_LDFLAGS_YES = "$(LINUXRUNNER_VIRGL_LIBRARY)" "$(LINUXRUNNER_GPU_DEPS)/lib/libepoxy.a" -Wl,-force_load,"$(LINUXRUNNER_GPU_DEPS)/lib/libangle.a" -Wl,-export_dynamic -framework IOSurface -framework QuartzCore -framework CoreGraphics
 // libepoxy resolves EGL/GLES entry points with dlsym at run time, so nothing
 // references them at link time: keep the linker from dead-stripping them.
 LINUXRUNNER_VIRGL_DEAD_CODE_STRIPPING_NO = YES
@@ -45,7 +48,7 @@ HEADER_SEARCH_PATHS = $(inherited) $(LINUXRUNNER_VIRGL_HEADERS_$(LINUXRUNNER_VIR
 ASSETCATALOG_COMPILER_APPICON_NAME = LinuxRunnerAppIcon
 
 // Optional public-API framebuffer presentation, not guest GPU translation.
-OTHER_LDFLAGS = $(inherited) -framework Metal -framework MetalKit -lc++ "$(SRCROOT)/build/shader-compiler/$(PLATFORM_NAME)/liblrshader.a" $(LINUXRUNNER_VIRGL_LDFLAGS_$(LINUXRUNNER_VIRGL))
+OTHER_LDFLAGS = $(inherited) -framework Metal -framework MetalKit -lc++ "$(SRCROOT)/build/shader-compiler/$(PLATFORM_NAME)/liblrshader.a" "$(SRCROOT)/build/lr-pairing/liblr_pairing.a" -framework Security -framework SystemConfiguration $(LINUXRUNNER_VIRGL_LDFLAGS_$(LINUXRUNNER_VIRGL))
 
 LINUXRUNNER_LAUNCH_STORYBOARD = LinuxRunnerLaunch
 

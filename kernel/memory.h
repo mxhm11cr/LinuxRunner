@@ -100,6 +100,9 @@ struct data {
     bool memfd_maywrite;
     size_t file_offset;
     size_t mapping_offset; // host alignment correction at the first guest page
+    // Shared mapping of a regular host file: a duplicate of its descriptor,
+    // so mremap can map a larger range of the same file (-1 otherwise).
+    int host_fd;
     int jit_mod; // module cache; unconditional for app/kernel layout parity
     const char *name;
 #if LEAK_DEBUG

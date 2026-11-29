@@ -609,8 +609,6 @@ extern void gadget_sha512h2(void);         // SHA512H2 Qd, Qn, Vm.2D
 extern void gadget_eor3(void);             // EOR3 Vd.16B, Vn.16B, Vm.16B, Va.16B
 extern void gadget_sm3partw1(void);        // SM3PARTW1 Vd.4S, Vn.4S, Vm.4S
 extern void gadget_sm4e(void);             // SM4E Vd.4S, Vn.4S
-extern void gadget_sve_eor_d(void);        // SVE EOR Zd.D, Zn.D, Zm.D (128-bit modeled)
-extern void gadget_sve_xar_d(void);        // SVE XAR Zd.D, Zd.D, Zm.D, #imm (128-bit modeled)
 extern void gadget_pmull(void);            // PMULL Vd, Vn, Vm (polynomial multiply long)
 extern void gadget_xtn_vec(void);          // XTN/XTN2 Vd, Vn (narrow)
 extern void gadget_uzp1_vec(void);         // UZP1 Vd, Vn, Vm (unzip even elements)
@@ -1351,29 +1349,11 @@ static int gen_step_insn(struct gen_state *state, struct tlb *tlb) {
         }
         return 1;
     }
-    // SVE EOR Zd.D, Zn.D, Zm.D
-    if ((insn & 0xffe0fc00) == 0x04a03000) {
-        uint32_t rd = insn & 0x1f;
-        uint32_t rn = (insn >> 5) & 0x1f;
-        uint32_t rm = (insn >> 16) & 0x1f;
-        gen(state, (unsigned long) gadget_sve_eor_d);
-        gen(state, rd | (rn << 8) | (rm << 16));
-        return 1;
-    }
-    // SVE XAR Zd.D, Zd.D, Zm.D, #imm
-    if ((insn & 0xffe0fc00) == 0x04e03400 || (insn & 0xffe0fc00) == 0x04a03400) {
-        uint32_t rd = insn & 0x1f;
-        uint32_t zm = (insn >> 5) & 0x1f;
-        uint32_t rm = (insn >> 16) & 0x1f;
-        uint32_t imm_low = (32 - rm) & 0x1f;
-        if (imm_low == 0) {
-            imm_low = 32;
-        }
-        uint32_t imm = imm_low + (((insn >> 22) & 1) ? 0 : 32);
-        gen(state, (unsigned long) gadget_sve_xar_d);
-        gen(state, rd | (zm << 8) | (imm << 16));
-        return 1;
-    }
+    // No other SVE instruction is modelled. EOR and XAR were, which made
+    // OpenSSL's SVE/SVE2 capability probes (exactly those instructions under
+    // a SIGILL handler) succeed; OpenSSL then ran its SVE ChaCha20 code and
+    // died on the first unmodelled instruction (Plex Media Server). Every
+    // other SVE encoding is undefined here and raises SIGILL.
 
     enum arm64_insn_type type = arm64_classify_insn(insn);
 

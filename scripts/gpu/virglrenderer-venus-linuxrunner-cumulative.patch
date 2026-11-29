@@ -1,0 +1,414 @@
+diff --git a/server/render_context.c b/server/render_context.c
+index b44b5b5..0bbd097 100644
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -115,6 +115,9 @@ render_context_dispatch_create_resource(struct render_context *ctx,
+    if (!ok)
+       return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+ 
++   /* no-fd blob (VIRGL_RESOURCE_OPAQUE_HANDLE): the reply carries no fd */
++   if (res_fd < 0)
++      return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+    ok =
+       render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
+    close(res_fd);
+diff --git a/src/mesa/util/anon_file.c b/src/mesa/util/anon_file.c
+index 1c22514..91450e6 100644
+--- a/src/mesa/util/anon_file.c
++++ b/src/mesa/util/anon_file.c
+@@ -147,6 +147,18 @@ os_create_anonymous_file(off_t size, const char *debug_name)
+      if (errno != EEXIST)
+        break;
+    }
++   /* LinuxRunner: iOS app sandboxes may refuse POSIX shared memory; an
++    * unlinked file in the app's temporary directory maps the same way. */
++   if (fd < 0) {
++      const char *dir = getenv("TMPDIR");
++      char path[1024];
++      snprintf(path, sizeof(path), "%s/%s-XXXXXX", dir && dir[0] ? dir : "/tmp", tag);
++      fd = mkstemp(path);
++      if (fd >= 0) {
++         fcntl(fd, F_SETFD, FD_CLOEXEC);
++         unlink(path);
++      }
++   }
+ #elif defined(__OpenBSD__)
+    char template[] = "/tmp/mesa-XXXXXXXXXX";
+    fd = shm_mkstemp(template);
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index 4f87d5a..fd0203d 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -372,6 +372,14 @@ proxy_context_get_blob(struct virgl_context *base,
+       return -1;
+    }
+ 
++   if (!reply_fd_count && reply.fd_type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
++      /* no-fd blob: referenced by resource id inside the render context */
++      blob->type = VIRGL_RESOURCE_OPAQUE_HANDLE;
++      blob->u.opaque_handle = res_id;
++      blob->map_info = reply.map_info;
++      proxy_context_resource_add(ctx, res_id);
++      return 0;
++   }
+    if (!reply_fd_count) {
+       proxy_log("invalid reply for blob %" PRIu64, blob_id);
+       return -1;
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index cc82c42..f36ec7a 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -338,6 +338,13 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
+     * - vkGetMemoryFdPropertiesKHR for dma_buf fd properties query
+     */
+    int res_fd = -1;
++   if (blob.type == VIRGL_RESOURCE_OPAQUE_HANDLE) {
++      blob.u.opaque_handle = res_id;
++      if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, -1, NULL))
++         return false;
++      *out_blob = blob;
++      return true;
++   }
+    if (mem->might_export) {
+       res_fd = os_dupfd_cloexec(blob.u.fd);
+       if (res_fd < 0) {
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 603f45b..b9f61de 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -137,6 +137,13 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    ext_count += physical_dev->KHR_external_memory_fd;
+    ext_count += physical_dev->EXT_external_memory_dma_buf;
+    ext_count += physical_dev->KHR_external_fence_fd;
++   /* Host-visible memory as imported host shm (vkr_device_memory.c) when the
++    * driver cannot export its MTLDevice (KosmicKrisp). */
++   const bool host_import = vkr_physical_device_uses_host_memory_import(physical_dev);
++   bool host_import_listed = false;
++   for (uint32_t i = 0; i < args->pCreateInfo->enabledExtensionCount; i++)
++      host_import_listed |= !strcmp(args->pCreateInfo->ppEnabledExtensionNames[i], "VK_EXT_external_memory_host");
++   ext_count += host_import && !host_import_listed;
+    if (ext_count > args->pCreateInfo->enabledExtensionCount) {
+       exts = malloc(sizeof(*exts) * ext_count);
+       if (!exts) {
+@@ -160,6 +167,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          exts[ext_count++] = "VK_EXT_external_memory_dma_buf";
+       if (physical_dev->KHR_external_fence_fd)
+          exts[ext_count++] = "VK_KHR_external_fence_fd";
++      if (host_import && !host_import_listed)
++         exts[ext_count++] = "VK_EXT_external_memory_host";
+ 
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->ppEnabledExtensionNames = exts;
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 7d57c7c..fa6d7c4 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -303,6 +303,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    struct vkr_mtl_shm *mtl_shm = NULL;
+    VkExportMemoryAllocateInfo local_export_info;
+    VkImportMemoryMetalHandleInfoEXT local_metal_import;
++   VkImportMemoryHostPointerInfoEXT local_host_import;
+ 
+    if ((property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && !res_info) {
+       /* An implementation can support dma_buf import along with opaque fd export/import.
+@@ -352,6 +353,24 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+                   align(alloc_info->allocationSize, getpagesize());
+             }
+          }
++      } else if (vkr_physical_device_uses_host_memory_import(physical_dev)) {
++         /* Allocate shm and import its mapping as host memory; the shm is what
++          * the guest maps (exported like the MTLBuffer case below). */
++         mtl_shm = vkr_host_shm_alloc(alloc_info->allocationSize);
++         if (!mtl_shm) {
++            args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
++            return;
++         }
++
++         local_host_import = (VkImportMemoryHostPointerInfoEXT){
++            .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++            .pNext = alloc_info->pNext,
++            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++            .pHostPointer = mtl_shm->shm_ptr,
++         };
++         alloc_info->pNext = &local_host_import;
++         alloc_info->allocationSize = mtl_shm->shm_size;
++         valid_fd_types = 1 << VIRGL_RESOURCE_FD_SHM;
+       } else if (physical_dev->EXT_external_memory_metal) {
+          /* Allocate shm and wrap as a MTLBuffer for import. */
+          mtl_shm = vkr_mtl_shm_alloc(dev->mtl_device, alloc_info->allocationSize);
+@@ -555,6 +574,26 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+       return false;
+    }
+ 
++   /* LinuxRunner: a blob that is neither mappable, shareable nor cross-device
++    * is only referenced through its resource id by this context; it needs no
++    * exported fd (memory the host cannot export, e.g. KosmicKrisp device-local
++    * allocations zink requested as exportable).
++    */
++   if (!(blob_flags & (VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE |
++                       VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE |
++                       VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE))) {
++      if (getenv("LR_VIRGL_TRACE"))
++         fprintf(stderr, "VKR_NOFD_BLOB type_index=%u property_flags=%#x size=%llu might_export=%d mtl_shm=%d\n",
++                 mem->memory_type_index, mem->property_flags, (unsigned long long)mem->allocation_size,
++                 (int)mem->might_export, mem->mtl_shm != NULL);
++      *out_blob = (struct virgl_context_blob){
++         .type = VIRGL_RESOURCE_OPAQUE_HANDLE,
++         .u.opaque_handle = 0,
++         .map_info = VIRGL_RENDERER_MAP_CACHE_NONE,
++      };
++      return true;
++   }
++
+    uint32_t map_info = VIRGL_RENDERER_MAP_CACHE_NONE;
+    if (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) {
+       const bool visible = mem->property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+diff --git a/src/venus/vkr_library.c b/src/venus/vkr_library.c
+index dc1f42c..dc608d8 100644
+--- a/src/venus/vkr_library.c
++++ b/src/venus/vkr_library.c
+@@ -6,6 +6,7 @@
+ #include "vkr_common.h"
+ 
+ #include <dlfcn.h>
++#include <stdlib.h>
+ 
+ #include "vkr_library.h"
+ 
+@@ -43,6 +44,31 @@ vkr_library_load(struct vulkan_library *lib)
+       return true;
+ 
+ #ifdef __APPLE__
++   /* LinuxRunner: a Vulkan driver (ICD) loaded directly, without a Vulkan
++    * loader (iOS apps have none). The ICD's own vk_icdGetInstanceProcAddr
++    * serves global, instance and device commands. */
++   const char *icd = getenv("LR_VENUS_ICD");
++   if (icd && *icd) {
++      lib->handle = dlopen(icd, RTLD_NOW | RTLD_LOCAL);
++      if (lib->handle == NULL) {
++         vkr_log("failed to open %s: %s", icd, dlerror());
++         return false;
++      }
++      VkResult (*negotiate)(uint32_t *) =
++         (VkResult (*)(uint32_t *))dlsym(lib->handle, "vk_icdNegotiateLoaderICDInterfaceVersion");
++      uint32_t version = 5;
++      if (negotiate && negotiate(&version) != VK_SUCCESS) {
++         vkr_log("ICD %s refused interface negotiation", icd);
++         goto fail;
++      }
++      lib->GetInstanceProcAddr =
++         (PFN_vkGetInstanceProcAddr)dlsym(lib->handle, "vk_icdGetInstanceProcAddr");
++      if (lib->GetInstanceProcAddr == NULL) {
++         vkr_log("ICD %s has no vk_icdGetInstanceProcAddr", icd);
++         goto fail;
++      }
++      return true;
++   }
+    lib->handle = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (lib->handle == NULL)
+       lib->handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+diff --git a/src/venus/vkr_metal_helpers.h b/src/venus/vkr_metal_helpers.h
+index 4f5208b..07735ad 100644
+--- a/src/venus/vkr_metal_helpers.h
++++ b/src/venus/vkr_metal_helpers.h
+@@ -39,6 +39,11 @@ vkr_metal_get_device(VkDevice vk_device, PFN_vkGetDeviceProcAddr GetDeviceProcAd
+ struct vkr_mtl_shm *
+ vkr_mtl_shm_alloc(void *mtl_device, uint64_t size);
+ 
++/* Shared memory without a Metal buffer, for VK_EXT_external_memory_host
++ * import (drivers without VK_EXT_metal_objects). Free with vkr_mtl_shm_free(). */
++struct vkr_mtl_shm *
++vkr_host_shm_alloc(uint64_t size);
++
+ /* Release all resources held by a vkr_mtl_shm and free the struct. */
+ void
+ vkr_mtl_shm_free(struct vkr_mtl_shm *shm);
+diff --git a/src/venus/vkr_metal_helpers.m b/src/venus/vkr_metal_helpers.m
+index d40ae70..50d82a9 100644
+--- a/src/venus/vkr_metal_helpers.m
++++ b/src/venus/vkr_metal_helpers.m
+@@ -82,6 +82,32 @@
+    return shm;
+ }
+ 
++struct vkr_mtl_shm *
++vkr_host_shm_alloc(uint64_t size)
++{
++   const size_t page_size = getpagesize();
++   const size_t aligned_size = (size + page_size - 1) & ~(page_size - 1);
++   int shm_fd = os_create_anonymous_file(aligned_size, "vkr-host-mem");
++   if (shm_fd < 0)
++      return NULL;
++   void *shm_ptr = mmap(NULL, aligned_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
++   if (shm_ptr == MAP_FAILED) {
++      close(shm_fd);
++      return NULL;
++   }
++   struct vkr_mtl_shm *shm = calloc(1, sizeof(*shm));
++   if (!shm) {
++      munmap(shm_ptr, aligned_size);
++      close(shm_fd);
++      return NULL;
++   }
++   shm->shm_fd = shm_fd;
++   shm->shm_ptr = shm_ptr;
++   shm->shm_size = aligned_size;
++   shm->mtl_buffer = NULL;
++   return shm;
++}
++
+ void
+ vkr_mtl_shm_free(struct vkr_mtl_shm *shm)
+ {
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 0d63a0b..2c07bfa 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -183,7 +183,11 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+                  sizeof(p->memoryTypes[0]) * p->memoryTypeCount);
+          p->memoryTypeCount++;
+          p->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+-         p->memoryTypes[1].propertyFlags &= ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++         /* LinuxRunner: keep type 1 device-local as well. Clients that want
++          * device-local, host-visible memory (zink's BAR heap) otherwise fall
++          * back to type 0 and then map it (VK_ERROR_MEMORY_MAP_FAILED). Type 0
++          * stays first, so device-local images keep the non-host-visible type.
++          */
+          physical_dev->mem_type_spoof = true;
+       }
+    }
+@@ -317,6 +321,8 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->EXT_external_memory_metal = true;
+       else if (!strcmp(props->extensionName, "VK_EXT_metal_objects"))
+          physical_dev->EXT_metal_objects = true;
++      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
++         physical_dev->EXT_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_portability_subset"))
+          physical_dev->KHR_portability_subset = true;
+ 
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 8ec55a6..2b4c7c8 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -30,6 +30,7 @@ struct vkr_physical_device {
+ 
+    bool EXT_external_memory_metal;
+    bool EXT_metal_objects;
++   bool EXT_external_memory_host;
+ 
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    bool mem_type_spoof;
+@@ -61,4 +62,13 @@ vkr_physical_device_mem_type_spoof(const struct vkr_physical_device *physical_de
+       *mem_type_bits = (*mem_type_bits << 1) | 1u;
+ }
+ 
++/* macOS drivers without VK_EXT_metal_objects (KosmicKrisp) accept host shm
++ * through VK_EXT_external_memory_host instead of an imported MTLBuffer. */
++static inline bool
++vkr_physical_device_uses_host_memory_import(const struct vkr_physical_device *physical_dev)
++{
++   return physical_dev->EXT_external_memory_metal && !physical_dev->EXT_metal_objects &&
++          physical_dev->EXT_external_memory_host;
++}
++
+ #endif /* VKR_PHYSICAL_DEVICE_H */
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index d04f11b..8431003 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -196,10 +196,10 @@ vkr_renderer_create_resource(uint32_t ctx_id,
+       return false;
+ 
+    assert(blob.type == VIRGL_RESOURCE_FD_SHM || blob.type == VIRGL_RESOURCE_FD_DMABUF ||
+-          blob.type == VIRGL_RESOURCE_FD_OPAQUE);
++          blob.type == VIRGL_RESOURCE_FD_OPAQUE || blob.type == VIRGL_RESOURCE_OPAQUE_HANDLE);
+ 
+    *out_fd_type = blob.type;
+-   *out_res_fd = blob.u.fd;
++   *out_res_fd = blob.type == VIRGL_RESOURCE_OPAQUE_HANDLE ? -1 : blob.u.fd;
+    *out_map_info = blob.map_info;
+ 
+    if (blob.type == VIRGL_RESOURCE_FD_OPAQUE) {
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 682db39..5d4125c 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -2517,10 +2517,19 @@ static GLuint convert_wrap(struct vrend_context *ctx, int wrap)
+ {
+    switch(wrap){
+    case PIPE_TEX_WRAP_REPEAT: return GL_REPEAT;
+-   case PIPE_TEX_WRAP_CLAMP: if (vrend_state.use_core_profile == false) return GL_CLAMP; else return GL_CLAMP_TO_EDGE;
++   /* GLES has no GL_CLAMP: passing it is GL_INVALID_ENUM. */
++   case PIPE_TEX_WRAP_CLAMP: if (vrend_state.use_core_profile == false && !vrend_state.use_gles) return GL_CLAMP; else return GL_CLAMP_TO_EDGE;
+ 
+    case PIPE_TEX_WRAP_CLAMP_TO_EDGE: return GL_CLAMP_TO_EDGE;
+-   case PIPE_TEX_WRAP_CLAMP_TO_BORDER: return GL_CLAMP_TO_BORDER;
++   /* A GLES host without border clamping (GLES < 3.2 and no
++    * EXT/OES_texture_border_clamp, e.g. ANGLE on Metal) rejects
++    * GL_CLAMP_TO_BORDER with GL_INVALID_ENUM, and that error puts the whole
++    * guest context into the error state. Clamp to the edge texel instead:
++    * results differ only where the guest samples outside the texture. */
++   case PIPE_TEX_WRAP_CLAMP_TO_BORDER:
++      if (vrend_state.use_gles && !has_feature(feat_sampler_border_colors))
++         return GL_CLAMP_TO_EDGE;
++      return GL_CLAMP_TO_BORDER;
+ 
+    case PIPE_TEX_WRAP_MIRROR_REPEAT: return GL_MIRRORED_REPEAT;
+    case PIPE_TEX_WRAP_MIRROR_CLAMP:
+@@ -2586,6 +2595,39 @@ static void apply_sampler_border_color(GLuint sampler,
+    }
+ }
+ 
++#ifdef LINUXRUNNER_ANGLE_ZERO_BORDER
++/* Private ANGLE/Metal embedder operation. It does not advertise the full
++ * GLES border-color extension: only an all-zero border is representable. */
++static GLboolean (*linuxrunner_zero_border)(GLuint sampler, GLenum pname);
++VIRGL_EXPORT void lr_vrend_set_zero_border_sampler(GLboolean (*operation)(GLuint, GLenum));
++VIRGL_EXPORT void lr_vrend_set_zero_border_sampler(GLboolean (*operation)(GLuint, GLenum))
++{
++   linuxrunner_zero_border = operation;
++}
++#endif
++
++static bool apply_sampler_wrap(struct vrend_context *ctx, GLuint sampler,
++                               GLenum pname, unsigned wrap,
++                               const union pipe_color_union *border)
++{
++#ifdef LINUXRUNNER_ANGLE_ZERO_BORDER
++   if (vrend_state.use_gles && !has_feature(feat_sampler_border_colors) &&
++       wrap == PIPE_TEX_WRAP_CLAMP_TO_BORDER) {
++      if (!border->ui[0] && !border->ui[1] && !border->ui[2] && !border->ui[3] &&
++          linuxrunner_zero_border &&
++          linuxrunner_zero_border(sampler, pname))
++         return true;
++      /* No bridge, or a non-zero border: convert_wrap() clamps to the edge
++       * (virglrenderer-gles-wrap-fallback.patch) instead of failing the
++       * whole context. */
++   }
++#else
++   (void)border;
++#endif
++   glSamplerParameteri(sampler, pname, convert_wrap(ctx, wrap));
++   return true;
++}
++
+ int vrend_create_sampler_state(struct vrend_context *ctx,
+                                uint32_t handle,
+                                struct pipe_sampler_state *templ)
+@@ -2602,9 +2644,13 @@ int vrend_create_sampler_state(struct vrend_context *ctx,
+       glGenSamplers(2, state->ids);
+ 
+       for (int i = 0; i < 2; ++i) {
+-         glSamplerParameteri(state->ids[i], GL_TEXTURE_WRAP_S, convert_wrap(ctx, templ->wrap_s));
+-         glSamplerParameteri(state->ids[i], GL_TEXTURE_WRAP_T, convert_wrap(ctx, templ->wrap_t));
+-         glSamplerParameteri(state->ids[i], GL_TEXTURE_WRAP_R, convert_wrap(ctx, templ->wrap_r));
++         if (!apply_sampler_wrap(ctx, state->ids[i], GL_TEXTURE_WRAP_S, templ->wrap_s, &templ->border_color) ||
++             !apply_sampler_wrap(ctx, state->ids[i], GL_TEXTURE_WRAP_T, templ->wrap_t, &templ->border_color) ||
++             !apply_sampler_wrap(ctx, state->ids[i], GL_TEXTURE_WRAP_R, templ->wrap_r, &templ->border_color)) {
++            glDeleteSamplers(2, state->ids);
++            FREE(state);
++            return EINVAL;
++         }
+          glSamplerParameterf(state->ids[i], GL_TEXTURE_MIN_FILTER, convert_min_filter(templ->min_img_filter, templ->min_mip_filter));
+          glSamplerParameterf(state->ids[i], GL_TEXTURE_MAG_FILTER, convert_mag_filter(templ->mag_img_filter));
+          glSamplerParameterf(state->ids[i], GL_TEXTURE_MIN_LOD, templ->min_lod);

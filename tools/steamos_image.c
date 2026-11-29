@@ -1030,7 +1030,12 @@ int lr_steamos_install_stream(const char *image_path, const char *const *package
     struct export x = {.fs = &fs, .counting = true, .progress = progress, .context = context};
     if (!export_entry(&x, top, top->root_dir, 0)) goto fail;
     archive = archive_write_new();
+    // hdrcharset=BINARY: file names are stored as the image's raw bytes, as
+    // Linux treats them. Without it the pax writer converts names to UTF-8
+    // through the C locale and fails on non-ASCII names (issue #28:
+    // usr/share/openocd/scripts/target/1986ве1т.cfg).
     if (!archive || archive_write_set_format_pax_restricted(archive) != ARCHIVE_OK ||
+        archive_write_set_format_option(archive, "pax", "hdrcharset", "BINARY") != ARCHIVE_OK ||
         archive_write_set_bytes_in_last_block(archive, 1) != ARCHIVE_OK) FAIL("Archive setup failed");
     if (archive_write_open(archive, &out_fd, archive_fd_open, archive_fd_write, archive_fd_close) != ARCHIVE_OK)
         FAIL("Archive setup failed: %s", archive_error_string(archive) ?: "unknown");

@@ -242,6 +242,10 @@
     NSArray<NSString *> *command = self.runnerCommand ?: UserPreferences.shared.launchCommand;
 #ifdef LINUXRUNNER
     if (!self.runnerCommand && ([LRRuntimeBridge activeEnvironmentIsDebian] || [LRRuntimeBridge activeEnvironmentIsArch] || [LRRuntimeBridge activeEnvironmentIsFedora])) command = @[@"/bin/bash", @"-l"];
+    if (!self.runnerCommand && [[LRRuntimeBridge activeDistributionID] isEqual:@"nixos"]) {
+        NSArray<NSString *> *nix = [LRRuntimeBridge nixosRootShellCommand];
+        if (nix) command = nix;
+    }
     if (!self.runnerCommand) {
         NSError *accountError = nil;
         NSArray<NSString *> *login = [LRRuntimeBridge defaultLinuxLoginCommand:&accountError];
@@ -303,8 +307,9 @@
     }
 #endif
 
-    char argv[4096];
-    [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
+    {
+    NSData *argumentBlock = [Terminal argumentBlockForCommand:command];
+    const char *argv = argumentBlock.bytes;
     const char *envp = "TERM=xterm-256color\0"
         "HOME=/root\0"
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
@@ -313,6 +318,7 @@
 #endif
         ;
     err = do_execve(command[0].UTF8String, command.count, argv, envp);
+    }
 #ifdef LINUXRUNNER
     [LRRuntimeBridge logCategory:@"SYSCALL" event:[NSString stringWithFormat:@"execve result=%d", err]];
 #endif

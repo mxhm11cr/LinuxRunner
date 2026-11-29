@@ -228,6 +228,115 @@ static fd_t openat2_beneath_directory(fd_t at_f, addr_t path_addr, uint64_t flag
     return f_install(guest, (int)flags);
 }
 
+#define RESOLVE_NO_MAGICLINKS_ 0x02
+#define RESOLVE_NO_SYMLINKS_ 0x04
+#define RESOLVE_BENEATH_ 0x08
+
+// Linux reports a symlink met under RESOLVE_NO_SYMLINKS as ELOOP. Fakefs keeps
+// guest symlinks as regular host files, so ask the guest VFS what the
+// component is when the host walk reports "not a directory".
+static int beneath_component_error(struct fd *base, const char *prefix, int error) {
+    if (error != _ENOTDIR && error != _ELOOP) return error;
+    struct statbuf stat;
+    if (generic_statat(base, prefix, &stat, false) == 0 && S_ISLNK(stat.mode)) return _ELOOP;
+    return error;
+}
+
+// RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS with any open flags (Nix creates store
+// files this way). Every component is resolved below the dirfd without
+// following any symlink: absolute paths and ".." fail with EXDEV, symlinks
+// with ELOOP. Intermediate directories are pinned on the host without
+// following symlinks; the final object the guest VFS opened must be the very
+// inode found under the pinned parent, so a concurrent rename fails closed.
+static fd_t openat2_beneath_nosymlinks(fd_t at_f, addr_t path_addr, uint64_t flags, uint64_t mode) {
+    // The same flag and umask rules as openat.
+    if (flags & O_PATH_)
+        flags &= O_PATH_ | O_CLOEXEC_ | O_DIRECTORY_ | O_NOFOLLOW_;
+    if (flags & O_CREAT_) {
+        mode_t_ masked = (mode_t_)mode;
+        apply_umask(&masked);
+        mode = masked;
+    }
+    char path[MAX_PATH];
+    if (user_read_string(path_addr, path, sizeof(path))) return _EFAULT;
+    if (!path[0]) return _ENOENT;
+    if (path[0] == '/') return _EXDEV;
+
+    struct fd *base;
+    if (at_f == AT_FDCWD_) {
+        lock(&current->fs->lock);
+        base = current->fs->pwd ? fd_retain(current->fs->pwd) : NULL;
+        unlock(&current->fs->lock);
+    } else {
+        base = f_get_retain(at_f);
+    }
+    if (!base) return _EBADF;
+    struct stat parent_stat;
+    if (!base->mount || base->mount->fs != &fakefs) { fd_close(base); return _EOPNOTSUPP; }
+    if (fstat(base->real_fd, &parent_stat) < 0) { int error = errno_map(); fd_close(base); return error; }
+    if (!S_ISDIR(parent_stat.st_mode)) { fd_close(base); return _ENOTDIR; }
+
+    // Split into components; "." is skipped, ".." always escapes the walk here.
+    char components[MAX_PATH];
+    strcpy(components, path);
+    char *parts[MAX_PATH / 2];
+    int count = 0;
+    char *save = NULL;
+    for (char *part = strtok_r(components, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+        if (!strcmp(part, ".")) continue;
+        if (!strcmp(part, "..")) { fd_close(base); return _EXDEV; }
+        parts[count++] = part;
+    }
+
+    lock(&beneath_path_lock);
+    char base_path[MAX_PATH], host_path[PATH_MAX];
+    if (generic_getpath(base, base_path) < 0 ||
+            fakefs_bind_mount_translate_path(base_path, host_path, sizeof(host_path))) {
+        // Shared folders change outside the guest VFS lock: no confinement claim.
+        unlock(&beneath_path_lock);
+        fd_close(base);
+        return _EOPNOTSUPP;
+    }
+    int host_dir = dup(base->real_fd);
+    int error = host_dir < 0 ? errno_map() : 0;
+    char prefix[MAX_PATH] = "";
+    for (int i = 0; !error && i + 1 < count; i++) {
+        if (prefix[0]) strcat(prefix, "/");
+        strcat(prefix, parts[i]);
+        int next = openat(host_dir, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0) { error = beneath_component_error(base, prefix, errno_map()); break; }
+        close(host_dir);
+        host_dir = next;
+    }
+
+    struct fd *guest = NULL;
+    if (!error) {
+        // The guest VFS applies permissions, O_CREAT/O_EXCL and metadata.
+        guest = generic_openat(base, path, (int)(flags | O_NOFOLLOW_), (int)mode);
+        if (IS_ERR(guest)) {
+            error = PTR_ERR(guest);
+            guest = NULL;
+            if (error == _ELOOP || error == _ENOTDIR) error = beneath_component_error(base, path, error);
+        }
+    }
+    if (!error && (!guest->mount || guest->mount->fs != &fakefs)) error = _EXDEV;
+    if (!error) {
+        struct stat expected, actual;
+        int found = count ? fstatat(host_dir, parts[count - 1], &expected, AT_SYMLINK_NOFOLLOW)
+                          : fstat(host_dir, &expected);
+        if (found < 0 || fstat(guest->real_fd, &actual) < 0) error = errno_map();
+        else if (expected.st_dev != actual.st_dev || expected.st_ino != actual.st_ino) error = _EAGAIN;
+    }
+    if (host_dir >= 0) close(host_dir);
+    unlock(&beneath_path_lock);
+    fd_close(base);
+    if (error) {
+        if (guest) fd_close(guest);
+        return error;
+    }
+    return f_install(guest, (int)flags);
+}
+
 fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     STRACE("openat2(%d, %#x, %#x, %#zx)", at_f, path_addr, how_addr, size);
     if (size < sizeof(struct open_how_))
@@ -235,8 +344,14 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     struct open_how_ how;
     if (user_read(how_addr, &how, sizeof(how)))
         return _EFAULT;
-    if (how.resolve == 0x08 && how.mode == 0)
+    if (how.resolve == RESOLVE_BENEATH_ && how.mode == 0)
         return openat2_beneath_directory(at_f, path_addr, how.flags);
+    // Linux: mode only with O_CREAT/O_TMPFILE, and at most 07777.
+    if ((how.mode & ~07777ULL) || (how.mode && !(how.flags & (O_CREAT_ | 020000000))))
+        return _EINVAL;
+    uint64_t beneath = RESOLVE_BENEATH_ | RESOLVE_NO_SYMLINKS_;
+    if ((how.resolve & beneath) == beneath && !(how.resolve & ~(beneath | RESOLVE_NO_MAGICLINKS_)))
+        return openat2_beneath_nosymlinks(at_f, path_addr, how.flags, how.mode);
     // Other resolution constraints still fail closed.
     if (how.resolve != 0)
         return _EINVAL;

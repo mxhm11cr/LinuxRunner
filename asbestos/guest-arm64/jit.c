@@ -80,7 +80,36 @@ static double jit_ticks_ms(uint64_t ticks) {
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     return hz ? (double) ticks * 1e3 / (double) hz : 0;
 }
-static _Atomic uint64_t st_unsupported_insns, st_fail_regs;
+static _Atomic uint64_t st_unsupported_insns, st_fail_regs, st_mem_order_fail, st_mem_bail_fail;
+// ISH_JIT_UNSUP=1 (diagnostic, off by default): count each instruction word
+// the translator could not emit and print the most frequent at exit with the
+// other statistics, to choose which forms to translate next.
+#define UNSUP_SLOTS 8192
+static struct { uint32_t word; uint32_t count; } unsup_tab[UNSUP_SLOTS];
+static pthread_mutex_t unsup_lock = PTHREAD_MUTEX_INITIALIZER;
+static int unsup_on = -1;
+static void unsup_note(uint32_t w) {
+    if (unsup_on < 0) { const char *v = getenv("ISH_JIT_UNSUP"); unsup_on = v && v[0] == '1'; }
+    if (!unsup_on) return;
+    pthread_mutex_lock(&unsup_lock);
+    for (unsigned i = (w * 2654435761u) % UNSUP_SLOTS, n = 0; n < UNSUP_SLOTS; i = (i + 1) % UNSUP_SLOTS, n++) {
+        if (unsup_tab[i].count && unsup_tab[i].word != w) continue;
+        unsup_tab[i].word = w; unsup_tab[i].count++; break;
+    }
+    pthread_mutex_unlock(&unsup_lock);
+}
+static int unsup_cmp(const void *a, const void *b) {
+    uint32_t x = ((const uint32_t *) a)[1], y = ((const uint32_t *) b)[1];
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void unsup_dump(void) {
+    if (unsup_on != 1) return;
+    pthread_mutex_lock(&unsup_lock);
+    qsort(unsup_tab, UNSUP_SLOTS, sizeof unsup_tab[0], unsup_cmp);
+    for (unsigned i = 0; i < 60 && unsup_tab[i].count; i++)
+        fprintf(stderr, "JIT_UNSUP %08x %u\n", unsup_tab[i].word, unsup_tab[i].count);
+    pthread_mutex_unlock(&unsup_lock);
+}
 static _Atomic uint64_t st_block_ends, st_block_end_fail, st_links, st_loops;
 static _Atomic uint64_t st_shared, st_aot, st_aot_moved, st_aot_busy, st_aot_fixed;
 static _Atomic uint64_t st_find_ticks;   // jit_ticks() spent in aot_lookup()
@@ -96,7 +125,11 @@ static _Atomic uint64_t st_find_ticks;   // jit_ticks() spent in aot_lookup()
 // - Dual mapping (iOS, or ISH_JIT_DUALMAP=1 on macOS): a second, writable
 //   view of the same pages; the executable view is never writable.
 
-#define REGION_SIZE (120u << 20)
+// 120 MB by default (the iOS TXM region is prepared at this size). Mac and
+// Linux test runs may set ISH_JIT_REGION_MB (diagnostic; measures how much
+// translated code a workload needs before the bump allocator is exhausted).
+static size_t region_size_bytes = (size_t) 120u << 20;
+#define REGION_SIZE region_size_bytes
 static uint8_t *region;   // executable view
 static intptr_t rw_delta; // writable view - executable view
 static bool dual_map;
@@ -267,10 +300,52 @@ int jit_ios_acquire(bool txm, char *detail, size_t size) {
     }
     if (!ios_region_verify()) { snprintf(detail, size, "generated code did not run correctly"); return -1; }
     atomic_store(&ios_region_ready, true);
-    snprintf(detail, size, "%s, %u MB code region", txm ? "TXM prepared region" : "dual mapping", REGION_SIZE >> 20);
+    snprintf(detail, size, "%s, %u MB code region", txm ? "TXM prepared region" : "dual mapping", (unsigned) (REGION_SIZE >> 20));
     return 0;
 }
 #endif
+
+// ---- recycled code space -----------------------------------------------------
+// The region is a bump allocator. Blocks are dropped and translated again all
+// the time (process exit, code-page writes, the idle/cap flushes in
+// asbestos.c), and Blender + LLVM alone filled the 120 MB region, after which
+// every new block ran as gadgets. A freed block's segments go to size-class
+// bins and are reused first. A block is freed only when no thread of its
+// address space can be executing (jetsam write lock, space teardown) and
+// links into it were undone at disconnect, so its code is dead. Recycling is
+// off with PIC/AOT code (shared slot tables) and while recording.
+#define RECYCLE_BINS 1024   // 16-byte classes up to 16 KiB
+struct recycled { uint8_t *p; struct recycled *next; };
+static struct recycled *recycle_bin[RECYCLE_BINS];
+static pthread_mutex_t recycle_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t st_recycled, st_reused, st_region_flushes;
+static bool recycle_off;   // ISH_JIT_RECYCLE=0
+static uint8_t *recycle_take(size_t aligned, bool any_larger) {
+    size_t bin = aligned / 16;
+    if (bin >= RECYCLE_BINS) return NULL;
+    size_t last = any_larger ? (bin * 2 < RECYCLE_BINS ? bin * 2 : RECYCLE_BINS - 1) : bin;
+    uint8_t *p = NULL;
+    pthread_mutex_lock(&recycle_lock);
+    for (size_t b = bin; b <= last && !p; b++) {
+        struct recycled *r = recycle_bin[b];
+        if (!r) continue;
+        recycle_bin[b] = r->next; p = r->p; free(r);
+    }
+    pthread_mutex_unlock(&recycle_lock);
+    if (p) atomic_fetch_add_explicit(&st_reused, 1, memory_order_relaxed);
+    return p;
+}
+static void recycle_give(uint8_t *p, size_t bytes) {
+    size_t aligned = (bytes + 15) & ~(size_t) 15, bin = aligned / 16;
+    if (!p || bin >= RECYCLE_BINS) return;   // large segments are rare: not recycled
+    struct recycled *r = malloc(sizeof *r);
+    if (!r) return;
+    r->p = p;
+    pthread_mutex_lock(&recycle_lock);
+    r->next = recycle_bin[bin]; recycle_bin[bin] = r;
+    pthread_mutex_unlock(&recycle_lock);
+    atomic_fetch_add_explicit(&st_recycled, 1, memory_order_relaxed);
+}
 
 static uint8_t *region_alloc(size_t bytes) {
     // Failed reservations must not consume space (or wrap the cursor). Check
@@ -278,9 +353,12 @@ static uint8_t *region_alloc(size_t bytes) {
     if (!region || !bytes || bytes > REGION_SIZE)
         return NULL;
     size_t aligned = (bytes + 15) & ~(size_t) 15;
+    if (!recycle_off) { uint8_t *p = recycle_take(aligned, false); if (p) return p; }
     size_t off = atomic_load_explicit(&region_used, memory_order_relaxed);
     for (;;) {
         if (off > REGION_SIZE || aligned > REGION_SIZE - off) {
+            // Full: a somewhat larger recycled segment still beats gadgets.
+            if (!recycle_off) { uint8_t *p = recycle_take(aligned, true); if (p) return p; }
             atomic_store_explicit(&region_exhausted, true, memory_order_relaxed);
             return NULL;
         }
@@ -288,6 +366,34 @@ static uint8_t *region_alloc(size_t bytes) {
                                                   memory_order_relaxed, memory_order_relaxed))
             return region + off;
     }
+}
+
+// Region full: ask every address space to drop its translations (the
+// memory-pressure path in asbestos.c) so their segments come back through
+// the bins; code that still runs is translated again. At most every 10 s.
+bool jit_region_flush_due(void) {
+    if (recycle_off || !atomic_load_explicit(&region_exhausted, memory_order_relaxed)) return false;
+    static _Atomic uint64_t last_ms;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t now = (uint64_t) t.tv_sec * 1000 + (uint64_t) t.tv_nsec / 1000000, prev = atomic_load(&last_ms);
+    if (prev && now - prev < 10000) return false;
+    if (!atomic_compare_exchange_strong(&last_ms, &prev, now)) return false;
+    atomic_store_explicit(&region_exhausted, false, memory_order_relaxed);
+    atomic_fetch_add_explicit(&st_region_flushes, 1, memory_order_relaxed);
+    return true;
+}
+
+struct jit_segs { uint32_t n, cap; struct { uint8_t *p; uint32_t bytes; } s[]; };
+static void block_own_segment(struct fiber_block *b, uint8_t *p, size_t bytes) {
+    struct jit_segs *l = b->jit_segs;
+    if (!l || l->n == l->cap) {
+        uint32_t cap = l ? l->cap * 2 : 4;
+        struct jit_segs *m = realloc(l, sizeof *m + cap * sizeof m->s[0]);
+        if (!m) return;   // not recycled: the space is only lost, never reused early
+        if (!l) m->n = 0;
+        m->cap = cap; b->jit_segs = l = m;
+    }
+    l->s[l->n].p = p; l->s[l->n].bytes = (uint32_t) bytes; l->n++;
 }
 
 // MAP_JIT W^X is per thread and only this thread's fiber runs its native
@@ -884,6 +990,19 @@ _Static_assert(offsetof(struct fiber_frame, native_fault_host_pc) % 8 == 0 &&
     offsetof(struct fiber_frame, native_fault_guest_pc) % 8 == 0 &&
     offsetof(struct fiber_frame, native_fault_addr) % 8 == 0 &&
     offsetof(struct fiber_frame, native_fault_write) % 8 == 0, "checkpoint alignment");
+// Inline fault metadata (ISH_JIT_INLINE_FAULT, on by default): instead of
+// storing a checkpoint before every access (about ten instructions), the
+// access is followed by a branch over three data words that say which guest
+// instruction it is. The fault handler finds them at the faulting PC; the
+// guest address is x9 - x11, as the checkpoint computed it. A host fault after
+// a TLB hit is rare; the branch is all the common path pays.
+#define FAULT_META_MAGIC 0x00004C52u   // udf #0x4c52: never executed
+#define FAULT_META_SKIP 0x14000004u    // b .+16
+static bool inline_fault_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ISH_JIT_INLINE_FAULT"); on = !(v && v[0] == '0'); }
+    return on;
+}
 static void emit_guest_access(struct em *e, uint32_t insn, bool write) {
     for (int g = 0; g <= G_SP; g++)
         if (e->pin[g] >= 0 && (e->pin_dirty >> g & 1))
@@ -891,6 +1010,21 @@ static void emit_guest_access(struct em *e, uint32_t insn, bool write) {
     e->pin_dirty = 0;
     if (n_pinned)
         put(e, 0xB9000000u | ((CPU_cycle / 4) << 10) | (1u << 5) | H_CYC);
+    if (inline_fault_on()) {
+        // word1: low 32 bits of the guest PC (PIC: of its offset from the
+        // slot base); word2: bits 0-15 high PC bits (PIC: slot index),
+        // bit 16 write, bit 17 PIC.
+        uint64_t v = pic_on ? e->fault_pc - e->base : e->fault_pc;
+        bool fits = pic_on ? ((int64_t) v == (int32_t) v && e->idx < 0x10000) : (e->fault_pc >> 48) == 0;
+        if (fits) {
+            put(e, insn);
+            put(e, FAULT_META_SKIP);
+            put(e, FAULT_META_MAGIC);
+            put(e, (uint32_t) v);
+            put(e, (pic_on ? (uint32_t) e->idx : (uint32_t) (v >> 32) & 0xFFFFu) | (write ? 1u << 16 : 0) | (pic_on ? 1u << 17 : 0));
+            return;
+        }
+    }
     // x9 is the translated pointer; x11 still holds data_minus_addr.
     put(e, 0xCB000000u | (11u << 16) | (9u << 5) | 8u); // sub x8,x9,x11
     put(e, 0x9240BC00u | (8u << 5) | 8u);              // mask guest address
@@ -986,6 +1120,153 @@ static bool emit_simd(struct em *e, uint32_t x) {
         int hd = hreg(e, rd);
         put(e, fm | (V_N << 5) | (uint32_t) hd);
         writeback(e, rd);
+        return true;
+    }
+    // ---- floating point (single/double). Guest FPCR/FPSR are live while
+    // JIT code runs (entry.S), so the same native instruction honours the
+    // guest rounding mode, FZ, DN and exception flags exactly as the gadget
+    // does. Whitelisted allocated encodings only: anything else (half
+    // precision, reserved size/Q combinations, flag-setting compares) stays
+    // with the gadgets, which raise the guest's SIGILL for reserved ones.
+    if ((x & 0x7F200000u) == 0x1E200000u && ((x >> 22) & 3) <= 1 && (x & 0x0000FC00u) == 0) {   // FP <-> integer (sf: 32/64-bit integer)
+        unsigned rmode_op = (x >> 16) & 0x1F;
+        bool to_fp = rmode_op == 0x02 || rmode_op == 0x03;                    // scvtf, ucvtf
+        bool to_int = rmode_op == 0x00 || rmode_op == 0x01 || rmode_op == 0x04 || rmode_op == 0x05 ||
+                      rmode_op == 0x08 || rmode_op == 0x09 || rmode_op == 0x10 || rmode_op == 0x11 ||
+                      rmode_op == 0x18 || rmode_op == 0x19;                   // fcvt{n,a,p,m,z}{s,u}
+        if (to_fp) {
+            int hn = rn == 31 ? 31 : hreg(e, rn);
+            put(e, (x & ~0x3FFu) | ((uint32_t) hn << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+        if (to_int) {
+            vload(e, V_N, rn);
+            if (rd == 31) return true;
+            int hd = hreg(e, rd);
+            put(e, (x & ~0x3FFu) | (V_N << 5) | (uint32_t) hd);
+            writeback(e, rd);
+            return true;
+        }
+        return false;   // fmov forms not matched above, other rounding modes
+    }
+    if ((x & 0xFF000000u) == 0x1E000000u && ((x >> 22) & 3) <= 1 && (x & 0x00200000u)) {   // scalar FP, single/double
+        if ((x & 0x00000C00u) == 0x00000800u) {                               // 2-source: fmul fdiv fadd fsub fmax fmin fmaxnm fminnm fnmul
+            if (((x >> 12) & 15) > 8) return false;
+            vload(e, V_N, rn); vload(e, V_M, rm);
+            put(e, (x & ~0x001F03FFu) | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+        if ((x & 0x00007C00u) == 0x00004000u) {                               // 1-source
+            unsigned op = (x >> 15) & 63;
+            if (!(op <= 5 || op == 7 || (op >= 8 && op <= 12) || op == 14 || op == 15)) return false;   // fmov fabs fneg fsqrt fcvt frint*
+            if ((op == 4 && ((x >> 22) & 3) == 0) || (op == 5 && ((x >> 22) & 3) == 1)) return false;   // fcvt to the same size: unallocated
+            vload(e, V_N, rn);
+            put(e, (x & ~0x3FFu) | ((uint32_t) V_N << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+        if ((x & 0x00001FE0u) == 0x00001000u) {                               // fmov (scalar, immediate)
+            put(e, (x & ~0x1Fu) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+        if ((x & 0x0000FC07u) == 0x00002000u) {                               // fcmp/fcmpe (register or #0.0): writes NZCV
+            bool zero = (x >> 3) & 1;
+            if (zero && rm) return false;                                     // reserved: Rm must be 0
+            vload(e, V_N, rn);
+            if (!zero) vload(e, V_M, rm);
+            put(e, (x & ~0x001F03E0u) | (zero ? 0 : (uint32_t) V_M << 16) | ((uint32_t) V_N << 5));
+            store_flags(e);
+            e->hflags = true;
+            return true;
+        }
+        if ((x & 0x00000C00u) == 0x00000400u) {                               // fccmp/fccmpe: reads and writes NZCV
+            if (!e->hflags) load_flags(e);
+            vload(e, V_N, rn); vload(e, V_M, rm);
+            put(e, (x & ~0x001F03E0u) | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5));
+            store_flags(e);
+            e->hflags = true;
+            return true;
+        }
+        if ((x & 0x00000C00u) == 0x00000C00u) {                               // fcsel: reads NZCV
+            if (!e->hflags) load_flags(e);
+            vload(e, V_N, rn); vload(e, V_M, rm);
+            put(e, (x & ~0x001F03FFu) | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+        return false;
+    }
+    if ((x & 0x9F200400u) == 0x0E200400u && ((x >> 11) & 31) >= 0x18) {       // vector FP three same
+        unsigned op = (x >> 11) & 31, U = (x >> 29) & 1, a = (x >> 23) & 1, sz = (x >> 22) & 1, Q = (x >> 30) & 1;
+        static const uint8_t ok[2][2] = {{0xDF, 0xC7}, {0xFD, 0x75}};          // bit (op-0x18) per [U][a]
+        if (sz && !Q) return false;                                           // 1D: reserved
+        if (!(ok[U][a] >> (op - 0x18) & 1)) return false;
+        vload(e, V_N, rn); vload(e, V_M, rm); vload(e, V_D, rd);               // fmla/fmls accumulate
+        put(e, base | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5) | V_D);
+        vstore(e, V_D, rd);
+        return true;
+    }
+    if ((x & 0x9F3E0C00u) == 0x0E200800u && ((x >> 12) & 31) >= 0x0C) {       // vector FP two-register misc
+        unsigned op = (x >> 12) & 31, U = (x >> 29) & 1, a = (x >> 23) & 1, sz = (x >> 22) & 1, Q = (x >> 30) & 1;
+        // Allocated FP forms per [U][a], bit (op - 0x0C); integer forms fall through.
+        //  U0 a0: fcvtn 16, fcvtl 17, frintn 18, frintm 19, fcvtns 1A, fcvtms 1B, fcvtas 1C, scvtf 1D
+        //  U0 a1: fcmgt0 0C, fcmeq0 0D, fcmlt0 0E, fabs 0F, frintp 18, frintz 19, fcvtps 1A, fcvtzs 1B, frecpe 1D
+        //  U1 a0: fcvtxn 16, frinta 18, frintx 19, fcvtnu 1A, fcvtmu 1B, fcvtau 1C, ucvtf 1D
+        //  U1 a1: fcmge0 0C, fcmle0 0D, fneg 0F, frinti 19, fcvtpu 1A, fcvtzu 1B, frsqrte 1D, fsqrt 1F
+        static const uint32_t fpok[2][2] = {
+            {(1u << 0x0A) | (1u << 0x0B) | (1u << 0x0C) | (1u << 0x0D) | (1u << 0x0E) | (1u << 0x0F) | (1u << 0x10) | (1u << 0x11),
+             (1u << 0x00) | (1u << 0x01) | (1u << 0x02) | (1u << 0x03) | (1u << 0x0C) | (1u << 0x0D) | (1u << 0x0E) | (1u << 0x0F) | (1u << 0x11)},
+            {(1u << 0x0A) | (1u << 0x0C) | (1u << 0x0D) | (1u << 0x0E) | (1u << 0x0F) | (1u << 0x10) | (1u << 0x11),
+             (1u << 0x00) | (1u << 0x01) | (1u << 0x03) | (1u << 0x0D) | (1u << 0x0E) | (1u << 0x0F) | (1u << 0x11) | (1u << 0x13)}};
+        if (fpok[U][a] >> (op - 0x0C) & 1) {
+            bool narrow = !a && (op == 0x16 || op == 0x17);                   // fcvtn/fcvtl/fcvtxn: sz picks the size
+            if (!narrow && sz && !Q) return false;                            // 1D: reserved
+            if (narrow && U && !sz) return false;                             // fcvtxn needs sz=1
+            vload(e, V_N, rn);
+            vload(e, V_D, rd);   // fcvtn2/fcvtxn2 keep the low half
+            put(e, (x & ~0x3FFu) | ((uint32_t) V_N << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+    }
+    // Scalar FCVTZS/FCVTZU and SCVTF/UCVTF in vector registers (sz picks S/D):
+    // the same instruction on the guest's V registers (the host's FPCR/FPSR
+    // are the guest's while translated code runs). Only the forms the gadgets
+    // implement, so a program behaves the same with and without the JIT.
+    if ((x & 0xDFBFFC00u) == 0x5EA1B800u || (x & 0xDFBFFC00u) == 0x5E21D800u) {
+        vload(e, V_N, rn);
+        put(e, (x & ~0x3FFu) | ((uint32_t) V_N << 5) | V_D);
+        vstore(e, V_D, rd);
+        return true;
+    }
+    if ((x & 0xBFE0FC00u) == 0x0E000400u || (x & 0xFFE0FC00u) == 0x5E000400u) {   // dup (element), vector and scalar
+        unsigned imm5 = (x >> 16) & 31;
+        bool scalar = (x & 0xFFE0FC00u) == 0x5E000400u, Q = (x >> 30) & 1;
+        if (!(imm5 & 15) || (!scalar && !Q && (imm5 & 15) == 8)) return false;   // reserved
+        vload(e, V_N, rn);
+        put(e, (x & ~0x3FFu) | ((uint32_t) V_N << 5) | V_D);
+        vstore(e, V_D, rd);
+        return true;
+    }
+    if ((x & 0x9F200C00u) == 0x0E200000u && ((x >> 22) & 3) != 3) {            // three different (widening/narrowing), non-saturating
+        unsigned op = (x >> 12) & 15;
+        if (op <= 8 || op == 0xA || op == 0xC) {   // [su]addl/w [su]subl/w addhn sabal subhn sabdl [su]mlal [su]mlsl [su]mull; r*hn via U
+            vload(e, V_N, rn); vload(e, V_M, rm); vload(e, V_D, rd);   // accumulating forms and the "2" narrowing forms read Vd
+            put(e, (x & ~0x001F03FFu) | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5) | V_D);
+            vstore(e, V_D, rd);
+            return true;
+        }
+    }
+    if ((x & 0x9F800400u) == 0x0F800000u) {                                   // vector FP by element (single/double)
+        unsigned op = (x >> 12) & 15, U = (x >> 29) & 1, sz = (x >> 22) & 1, L = (x >> 21) & 1, Q = (x >> 30) & 1;
+        if (!((!U && (op == 1 || op == 5 || op == 9)) || (U && op == 9))) return false;   // fmla fmls fmul fmulx
+        if (sz && (L || !Q)) return false;                                    // reserved
+        vload(e, V_N, rn); vload(e, V_M, rm); vload(e, V_D, rd);
+        put(e, (x & ~0x001F03FFu) | ((uint32_t) V_M << 16) | ((uint32_t) V_N << 5) | V_D);
+        vstore(e, V_D, rd);
         return true;
     }
     bool three = false, two = false, rd_in = true;
@@ -1100,6 +1381,113 @@ static bool emit_ldst_fp(struct em *e, uint32_t x, unsigned spos) {
     return true;
 }
 
+// LDAR/STLR (b/h/w/x): the host's own load-acquire/store-release on the
+// translated address gives the same ordering. Unaligned addresses (an
+// alignment fault for these on hardware) go back to the gadget.
+static bool emit_acquire_release(struct em *e, uint32_t x, unsigned spos) {
+    unsigned size = x >> 30;
+    bool store = !(x & 0x00400000u);
+    int rt = x & 31, rn = (x >> 5) & 31;
+    int gn = rn == 31 ? G_SP : rn;
+    int hn = hreg(e, gn);
+    put(e, 0xAA0003E0u | ((uint32_t) hn << 16) | T_A);                        // mov x9, xn
+    if (size) {
+        e->hflags = false;
+        put(e, 0xF240001Fu | ((size - 1) << 10) | (T_A << 5));                  // tst x9, #(1 << size) - 1
+        branch_stub(e, spos, 1);                                                 // b.ne stub
+    }
+    tlb_lookup(e, 1u << size, store, spos);
+    int ht = rt == 31 ? 31 : hreg(e, rt);
+    emit_guest_access(e, (x & ~0x3FFu) | (T_A << 5) | (uint32_t) ht, store);
+    if (!store && rt != 31) writeback(e, rt);
+    return true;
+}
+
+// LDXR/LDAXR and STXR/STLXR (b/h/w/x, single register): the same exclusive
+// monitor protocol as the gadgets (cpu->excl_addr / excl_val; pair state
+// cleared on a load, the monitor invalidated after every store-exclusive). The
+// store is a host compare-and-swap of excl_val -> Rt with an acquire/release
+// exclusive pair, like the gadget fast path. Unaligned addresses (an alignment
+// fault on hardware) and status registers overlapping Rt/Rn (constrained
+// unpredictable) stay on the gadget.
+// A full buffer makes put() fail without advancing, so a branch site taken
+// after that is e->n == capacity: patching it would write past the buffer.
+static bool site_ok(struct em *e, unsigned at) {
+    if (at < e->n) return true;
+    e->fail = true;
+    return false;
+}
+static void patch_cond(struct em *e, unsigned at, unsigned target, unsigned cond) {
+    if (!site_ok(e, at)) return;
+    e->buf[at] = 0x54000000u | (((uint32_t) (target - at) & 0x7ffff) << 5) | cond;   // b.cond
+}
+static bool exclusive_on = true;   // ISH_JIT_EXCLUSIVE=0 keeps exclusives on the gadgets
+static bool emit_exclusive(struct em *e, uint32_t x, unsigned spos) {
+    unsigned size = x >> 30;
+    bool load = (x >> 22) & 1, ordered = (x >> 15) & 1;
+    int rt = x & 31, rn = (x >> 5) & 31, rs = (x >> 16) & 31;
+    if (!load && rs != 31 && (rs == rt || rs == rn)) return false;
+    int gn = rn == 31 ? G_SP : rn;
+    int hn = hreg(e, gn);
+    int ht = rt == 31 ? 31 : hreg(e, rt);
+    int hs = (!load && rs != 31) ? hreg(e, rs) : -1;
+    const unsigned excl_addr = offsetof(struct cpu_state, excl_addr), excl_val = offsetof(struct cpu_state, excl_val);
+    const unsigned pair_addr = offsetof(struct cpu_state, excl_pair_addr), pair_size = offsetof(struct cpu_state, excl_pair_size);
+    put(e, 0xAA0003E0u | ((uint32_t) hn << 16) | T_A);                           // mov x9, xn
+    if (size) {
+        e->hflags = false;
+        put(e, 0xF240001Fu | ((size - 1) << 10) | (T_A << 5));                     // tst x9, #(1 << size) - 1
+        branch_stub(e, spos, 1);                                                    // b.ne stub (gadget)
+    }
+    if (load) {
+        put(e, 0xF9000000u | ((excl_addr / 8) << 10) | (1u << 5) | T_A);           // str x9, [x1, #excl_addr]
+        tlb_lookup(e, 1u << size, false, spos);
+        int hd = rt == 31 ? T_E : ht;   // XZR destination: the value still goes to the monitor
+        uint32_t insn = ordered ? (0x08DFFC00u | (size << 30) | (T_A << 5) | (uint32_t) hd)    // ldar{b,h,} [x9]
+                                : (0x39400000u | (size << 30) | (T_A << 5) | (uint32_t) hd);   // ldr{b,h,} [x9]
+        emit_guest_access(e, insn, false);
+        put(e, 0xF9000000u | ((excl_val / 8) << 10) | (1u << 5) | (uint32_t) hd);  // str xd, [x1, #excl_val]
+        put(e, 0x92800000u | T_P);                                                  // movn x8, #0
+        put(e, 0xF9000000u | ((pair_addr / 8) << 10) | (1u << 5) | T_P);           // str x8, [x1, #excl_pair_addr]
+        put(e, 0xB9000000u | ((pair_size / 4) << 10) | (1u << 5) | 31u);           // str wzr, [x1, #excl_pair_size]
+        if (rt != 31) writeback(e, rt);
+        return true;
+    }
+    e->hflags = false;
+    put(e, 0xF9400000u | ((excl_addr / 8) << 10) | (1u << 5) | T_P);               // ldr x8, [x1, #excl_addr]
+    put(e, 0xEB00001Fu | (T_A << 16) | (T_P << 5));                                 // cmp x8, x9
+    unsigned to_fail = e->n; put(e, 0);                                             // b.ne fail
+    tlb_lookup(e, 1u << size, true, spos);
+    uint32_t ldaxr = 0x085FFC00u | (size << 30) | (T_A << 5) | T_E;                 // ldaxr{b,h,} x11, [x9]
+    emit_guest_access(e, ldaxr, true);
+    unsigned compare = e->n;
+    put(e, 0xF9400000u | ((excl_val / 8) << 10) | (1u << 5) | T_I);                // ldr x10, [x1, #excl_val]
+    put(e, (size == 3 ? 0xEB00001Fu : 0x6B00001Fu) | (T_I << 16) | (T_E << 5));    // cmp x11/w11, x10/w10
+    unsigned to_lost = e->n; put(e, 0);                                             // b.ne lost
+    put(e, 0x0800FC00u | (size << 30) | (T_Q << 16) | (T_A << 5) | (uint32_t) ht); // stlxr{b,h,} w12, t, [x9]
+    unsigned to_retry = e->n; put(e, 0);                                            // cbnz w12, retry
+    if (hs >= 0) put(e, 0x52800000u | (uint32_t) hs);                               // mov ws, #0 (success)
+    unsigned to_done = e->n; put(e, 0);                                             // b done
+    unsigned retry = e->n;
+    put(e, ldaxr);                                                                  // ldaxr again (page already checked)
+    put(e, 0x14000000u | (((uint32_t) (compare - e->n)) & 0x3ffffff));            // b compare
+    unsigned lost = e->n;
+    put(e, 0xD503305Fu);                                                            // clrex
+    unsigned fail = e->n;
+    if (hs >= 0) put(e, 0x52800020u | (uint32_t) hs);                               // mov ws, #1 (failure)
+    unsigned done = e->n;
+    put(e, 0x92800000u | T_P);                                                      // movn x8, #0
+    put(e, 0xF9000000u | ((excl_addr / 8) << 10) | (1u << 5) | T_P);               // str x8, [x1, #excl_addr]
+    if (e->fail) return false;
+    patch_cond(e, to_fail, fail, 1);
+    patch_cond(e, to_lost, lost, 1);
+    if (!site_ok(e, to_retry) || !site_ok(e, to_done)) return false;
+    e->buf[to_retry] = 0x35000000u | (((uint32_t) (retry - to_retry) & 0x7ffff) << 5) | T_Q;   // cbnz w12, retry
+    e->buf[to_done] = 0x14000000u | (((uint32_t) (done - to_done)) & 0x3ffffff);              // b done
+    if (rs != 31) writeback(e, rs);
+    return true;
+}
+
 static bool emit_ldst(struct em *e, uint32_t x, unsigned spos) {
     if (x & (1u << 26))
         return simd_on && emit_ldst_fp(e, x, spos);
@@ -1190,6 +1578,16 @@ writeback_base:
     return true;
 }
 
+static bool host_dczva_64(void) {
+    static int ok = -1;
+    if (ok < 0) {
+        uint64_t dczid;
+        __asm__ volatile("mrs %0, dczid_el0" : "=r"(dczid));
+        const char *v = getenv("ISH_JIT_DCZVA");
+        ok = (dczid & 0x1F) == 4 && !(v && v[0] == '0');   // BS=4 (64 bytes), DZP=0
+    }
+    return ok;
+}
 // Translate one guest instruction. has_mem: set if it may bail out.
 static bool emit_insn(struct em *e, uint32_t x, uint64_t pc, unsigned spos, bool *has_mem) {
     int wrote = -1;
@@ -1198,9 +1596,27 @@ static bool emit_insn(struct em *e, uint32_t x, uint64_t pc, unsigned spos, bool
     *has_mem = false;
     if (x == NOP || (x & 0xFFFFF01Fu) == 0xD503201Fu)     // hints
         return true;
+    if (exclusive_on && (x & 0xFFFFF0FFu) == 0xD503305Fu) {   // clrex: the gadget's monitor reset
+        put(e, 0x92800000u | T_P);                                                                    // movn x8, #0
+        put(e, 0xF9000000u | ((offsetof(struct cpu_state, excl_addr) / 8) << 10) | (1u << 5) | T_P);
+        put(e, 0xF9000000u | ((offsetof(struct cpu_state, excl_pair_addr) / 8) << 10) | (1u << 5) | T_P);
+        put(e, 0xB9000000u | ((offsetof(struct cpu_state, excl_pair_size) / 4) << 10) | (1u << 5) | 31u);
+        put(e, 0xF9000000u | ((offsetof(struct cpu_state, excl_val) / 8) << 10) | (1u << 5) | 31u);
+        put(e, 0xF9000000u | ((offsetof(struct cpu_state, excl_pair_val_lo) / 8) << 10) | (1u << 5) | 31u);
+        put(e, 0xF9000000u | ((offsetof(struct cpu_state, excl_pair_val_hi) / 8) << 10) | (1u << 5) | 31u);
+        put(e, 0xD503305Fu);                                                                          // clrex (host monitor too)
+        return true;
+    }
     if ((x & 0xFFFFF0FFu) == 0xD50330BFu) {                // dmb: same barrier on the host
         put(e, x);
         return true;
+    }
+    if ((x & 0xFF000000u) == 0x1F000000u && ((x >> 22) & 3) <= 1 && simd_on) {   // fmadd/fmsub/fnmadd/fnmsub (single/double)
+        int rd = x & 31, rn = (x >> 5) & 31, rm = (x >> 16) & 31, ra = (x >> 10) & 31;
+        vload(e, V_N, rn); vload(e, V_M, rm); vload(e, V_T, ra);
+        put(e, (x & ~0x001F7FFFu) | ((uint32_t) V_M << 16) | ((uint32_t) V_T << 10) | ((uint32_t) V_N << 5) | V_D);
+        vstore(e, V_D, rd);
+        return !e->fail;
     }
     if ((x & 0x0E000000u) == 0x0E000000u && (x & 0x1F000000u) != 0x1F000000u && simd_on) {   // SIMD data processing
         if (emit_simd(e, x)) return !e->fail;
@@ -1214,6 +1630,30 @@ static bool emit_insn(struct em *e, uint32_t x, uint64_t pc, unsigned spos, bool
         mov_guest_ref(e, h, v, T_Q);
         writeback(e, rd);
         return true;
+    }
+    // System registers the gadget answers with constants or cpu fields.
+    if ((x & 0xFFFFFFE0u) == 0xD53B0020u || (x & 0xFFFFFFE0u) == 0xD53B00E0u || (x & 0xFFFFFFE0u) == 0xD53B4400u) {
+        int rt = x & 31;
+        if (rt == 31) return true;
+        int h = hreg(e, rt);
+        if ((x & 0xFFFFFFE0u) == 0xD53B0020u) mov_imm64(e, h, 0x84448004u);            // CTR_EL0 (as gadget_mrs_sysreg)
+        else if ((x & 0xFFFFFFE0u) == 0xD53B00E0u) mov_imm64(e, h, 4);                   // DCZID_EL0: 64-byte DC ZVA
+        else put(e, 0xB9400000u | ((offsetof(struct cpu_state, fpcr) / 4) << 10) | (1u << 5) | (uint32_t) h);   // FPCR
+        writeback(e, rt);
+        return true;
+    }
+    // DC ZVA: zero the guest's 64-byte block with the host's own DC ZVA on the
+    // translated address, when the host block is also 64 bytes (DCZID BS=4,
+    // DZP clear); otherwise the gadget runs it. glibc's memset uses it.
+    if ((x & 0xFFFFFFE0u) == 0xD50B7420u && host_dczva_64()) {
+        int rt = x & 31;
+        if (rt == 31) put(e, 0xD2800000u | T_A);                                         // mov x9, #0
+        else put(e, 0x9240BC00u | ((uint32_t) hreg(e, rt) << 5) | T_A);                 // and x9, xt, #0xffffffffffff
+        put(e, 0x927AE400u | (T_A << 5) | T_A);                                          // and x9, x9, #~63
+        *has_mem = true;
+        tlb_lookup(e, 64, true, spos);
+        emit_guest_access(e, 0xD50B7420u | T_A, true);                                   // dc zva, x9
+        return !e->fail;
     }
     if ((x & 0xFFFFFFE0u) == 0xD53BD040u || (x & 0xFFFFFFE0u) == 0xD51BD040u) {   // mrs/msr tpidr_el0
         int rt = x & 31;
@@ -1279,7 +1719,16 @@ static bool emit_insn(struct em *e, uint32_t x, uint64_t pc, unsigned spos, bool
     } else if ((x & 0x1F000000u) == 0x1B000000u) {         // data-processing 3 source
         out = remap(e, x, F_ZR, F_ZR, F_ZR, F_ZR, false, &wrote);
     } else if ((x & 0x0A000000u) == 0x08000000u) {         // loads and stores
-        if ((x & 0x3F000000u) == 0x08000000u) return false;   // exclusives / atomics
+        if ((x & 0x3FFFFC00u) == 0x08DFFC00u || (x & 0x3FFFFC00u) == 0x089FFC00u) {   // ldar / stlr (no exclusive monitor)
+            *has_mem = true;
+            return emit_acquire_release(e, x, spos);
+        }
+        // ldxr/ldaxr and stxr/stlxr, single register (o2=0, o1=0, Rt2=31; Rs=31 for loads)
+        if (exclusive_on && ((x & 0x3FA07C00u) == 0x08007C00u) && (!((x >> 22) & 1) || ((x >> 16) & 31) == 31)) {
+            *has_mem = true;
+            return emit_exclusive(e, x, spos);
+        }
+        if ((x & 0x3F000000u) == 0x08000000u) return false;   // pairs / other exclusives / atomics
         *has_mem = true;
         return emit_ldst(e, x, spos);
     } else {
@@ -1382,6 +1831,7 @@ static uint8_t *finish_native(struct em *e, struct fiber_block *b, uintptr_t ori
         e->buf[e->fix[i].at] = enc;
     }
     install_code(dst, e->buf, e->n);
+    if (!pic_on && !e->record && !recycle_off) block_own_segment(b, dst, (size_t) e->n * 4);
     if (e->loop) {
         b->native_loop = (uint32_t *) (dst + 4 * e->loop_head);
         atomic_fetch_add_explicit(&st_loops, 1, memory_order_relaxed);
@@ -1509,6 +1959,7 @@ void jit_unlink(struct fiber_block *from, int i) {
 
 // Patch the branch at `at` (b.cond / cbz / tbz / b) to jump to the current end.
 static void patch_here(struct em *e, unsigned at) {
+    if (!site_ok(e, at)) return;
     int64_t d = (int64_t) e->n - (int64_t) at;   // words
     uint32_t x = e->buf[at];
     if ((x & 0x7E000000u) == 0x36000000u) {                                     // tbz/tbnz
@@ -1765,12 +2216,27 @@ static void store_ret_cache(struct em *e, int h, uint64_t ret, int base) {
 
 // x9 = the block cached for guest address x10 (tlb->block_cache, as
 // fiber_ret's lookup keeps it); the three branches go to a miss.
+_Static_assert(offsetof(struct cpu_state, excl_pair_val_hi) / 8 < 4096 && offsetof(struct cpu_state, fpcr) / 4 < 4096 &&
+               offsetof(struct cpu_state, nzcv) / 4 < 4096 && offsetof(struct fiber_block, native_entry) / 8 < 4096,
+               "fields loaded with a scaled 12-bit immediate");
+_Static_assert(offsetof(struct asbestos, invalidate_gen) % 4 == 0 && (offsetof(struct asbestos, invalidate_gen) >> 12) < 4096,
+               "invalidate_gen reachable by add-lsl12 + ldr w");
+_Static_assert(offsetof(struct mmu, asbestos) / 8 < 4096 && offsetof(struct mmu, changes) / 8 < 4096, "mmu fields in ldr range");
 static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *miss2, unsigned *miss3) {
     // stale cache? tlb->block_cache_gen != mmu->asbestos->invalidate_gen
     int mmu_off = (int) offsetof(struct tlb, mmu) - (int) offsetof(struct tlb, entries);
     ldr_signed(e, 12, 2u, mmu_off);  // ldur x12, [x2, #mmu]
     put(e, 0xF9400000u | ((offsetof(struct mmu, asbestos) / 8) << 10) | (12u << 5) | 12);  // ldr x12, [x12, #asbestos]
-    put(e, 0xB9400000u | ((offsetof(struct asbestos, invalidate_gen) / 4) << 10) | (12u << 5) | 12);  // ldr w12, [x12, #gen]
+    // invalidate_gen lies beyond the 16 KiB a scaled 12-bit immediate reaches
+    // (after the code_seen filter and page hash): add the high part first. A
+    // single LDR used to wrap to code_seen[0], so the generation check compared
+    // against filter bits: stale blocks could run after a code write, and most
+    // native indirect branches missed their cache.
+    {
+        unsigned off = (unsigned) offsetof(struct asbestos, invalidate_gen);
+        if (off >> 12) put(e, 0x91400000u | ((off >> 12) << 10) | (12u << 5) | 12);         // add x12, x12, #off_hi, lsl #12
+        put(e, 0xB9400000u | (((off & 0xFFFu) / 4) << 10) | (12u << 5) | 12);               // ldr w12, [x12, #off_lo]
+    }
     emit_add_x2(e, 11, offsetof(struct tlb, block_cache_gen) - offsetof(struct tlb, entries));
     put(e, 0xB9400000u | (11u << 5) | 11);                                       // ldr w11, [x11]
     put(e, 0x6B0C017Fu);                                                         // cmp w11, w12
@@ -1861,20 +2327,39 @@ static bool is_pure_const(uint32_t x) {
 }
 
 // Translate the block-ending unit (optional leading instruction + branch).
+// ISH_JIT_STATS: why block ends were not translated (compile-time counts).
+enum { BE_EMPTY, BE_PRE_MEM, BE_PRE_UNSUP, BE_LOOP_INDIRECT, BE_B_NOLINK, BE_BL_NOLINK, BE_BL_LOOP,
+       BE_KIND, BE_COND_NOLINK, BE_CBZ_ZR, BE_REASONS };
+static const char *const be_names[BE_REASONS] = {"empty", "mem-before-branch", "unsupported-before-branch", "indirect-in-loop",
+    "b-unlinked", "bl-unlinked", "bl-in-loop", "other-kind", "cond-unlinked", "cbz-xzr"};
+static _Atomic uint64_t st_be_reason[BE_REASONS];
+static _Atomic uint64_t st_be_kind[64];   // other-kind: top 6 bits of the ending word
+#define BE_FAIL(r) do { atomic_fetch_add_explicit(&st_be_reason[r], 1, memory_order_relaxed); return false; } while (0)
+static bool be_mem_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ISH_JIT_BE_MEM"); on = !(v && v[0] == '0'); }
+    return on;
+}
 static bool emit_block_end(struct em *e, struct fiber_block *b, const struct jit_unit *u) {
     if (u->n == 0 || u->follow)
-        return false;
+        BE_FAIL(BE_EMPTY);
     e->locked = 0;
     for (unsigned k = 0; k + 1 < u->n; k++) {
         bool has_mem;
-        if (!emit_insn(e, u->w[k], u->pc + 4 * k, u->start, &has_mem) || has_mem || e->fail)
-            return false;
+        bool ok = emit_insn(e, u->w[k], u->pc + 4 * k, u->start, &has_mem) && !e->fail;
+        // A memory access as the unit's first instruction is safe: a bailout
+        // re-runs the unit's gadget (access and branch) from its start, and
+        // nothing was changed before the access. (Fused load/store + branch
+        // units were 93% of untranslated block ends in Blender.) ISH_JIT_BE_MEM=0
+        // restores the old refusal, for comparison.
+        if (has_mem && (k > 0 || !be_mem_on())) BE_FAIL(BE_PRE_MEM);
+        if (!ok) BE_FAIL(BE_PRE_UNSUP);
     }
     uint32_t x = u->w[u->n - 1];
     uint64_t pc = u->pc + 4 * (u->n - 1);
     e->locked = 0;
     if (e->loop && ((x & 0xFFFFFC1Fu) == 0xD65F0000u || (x & 0xFFFFFC1Fu) == 0xD61F0000u || (x & 0xFFFFFC1Fu) == 0xD63F0000u))
-        return false;
+        BE_FAIL(BE_LOOP_INDIRECT);
     if ((x & 0xFFFFFC1Fu) == 0xD65F0000u) {                                 // ret
         emit_ret(e, b, (x >> 5) & 31);
         return !e->fail;
@@ -1884,12 +2369,13 @@ static bool emit_block_end(struct em *e, struct fiber_block *b, const struct jit
         return !e->fail;
     }
     if ((x & 0xFC000000u) == 0x14000000u) {                                 // b
-        if (!b->jump_ip[0]) return false;
+        if (!b->jump_ip[0]) BE_FAIL(BE_B_NOLINK);
         emit_chain_ex(e, b, b->jump_ip[0], 0, e->loop);
         return !e->fail;
     }
     if ((x & 0xFC000000u) == 0x94000000u) {                                 // bl
-        if (!b->jump_ip[1] || e->loop) return false;
+        if (!b->jump_ip[1]) BE_FAIL(BE_BL_NOLINK);
+        if (e->loop) BE_FAIL(BE_BL_LOOP);
         uint64_t ret = pc + 4;
         int h = hreg(e, 30);
         mov_guest(e, h, ret, 11);
@@ -1904,10 +2390,12 @@ static bool emit_block_end(struct em *e, struct fiber_block *b, const struct jit
     bool is_bcond = (x & 0xFF000010u) == 0x54000000u;
     bool is_cbz = (x & 0x7E000000u) == 0x34000000u;
     bool is_tbz = (x & 0x7E000000u) == 0x36000000u;
-    if (!is_bcond && !is_cbz && !is_tbz)
-        return false;
+    if (!is_bcond && !is_cbz && !is_tbz) {
+        atomic_fetch_add_explicit(&st_be_kind[x >> 26], 1, memory_order_relaxed);
+        BE_FAIL(BE_KIND);
+    }
     if (!b->jump_ip[0] || !b->jump_ip[1])
-        return false;
+        BE_FAIL(BE_COND_NOLINK);
     unsigned to_taken;
     if (is_bcond) {
         unsigned cond = x & 15;
@@ -1919,10 +2407,11 @@ static bool emit_block_end(struct em *e, struct fiber_block *b, const struct jit
         to_taken = e->n; put(e, 0x54000000u | cond);                        // b.cond taken
     } else {
         int rt = x & 31;
-        if (rt == 31) return false;
+        if (rt == 31) BE_FAIL(BE_CBZ_ZR);
         int h = hreg(e, rt);
         to_taken = e->n;
         put(e, (x & 0xFF000000u & ~(0u)) | (uint32_t) h);                   // cbz/cbnz/tbz/tbnz (same bit/size), offset patched
+        if (!site_ok(e, to_taken)) return false;
         if (is_tbz) e->buf[to_taken] = (x & 0xFFF80000u) | (uint32_t) h;    // keep b5/b40
         else e->buf[to_taken] = (x & 0xFF000000u) | (uint32_t) h;
     }
@@ -2013,10 +2502,13 @@ static unsigned emit_segment(struct em *e, struct fiber_block *b, const struct j
             ok = emit_insn(e, u->w[k], u->pc + 4 * k, u->start, &has_mem) && !e->fail;
             // A bailout re-runs the whole unit's gadget, so everything the
             // unit did before the access must be safe to redo.
-            if (has_mem && k > 0 && !pure) ok = false;
+            if (has_mem && k > 0 && !pure) { if (ok) atomic_fetch_add_explicit(&st_mem_order_fail, 1, memory_order_relaxed); ok = false; }
+            else if (!ok && has_mem) atomic_fetch_add_explicit(&st_mem_bail_fail, 1, memory_order_relaxed);
             pure &= is_pure_const(u->w[k]);
-            if (!ok && !has_mem)
+            if (!ok && !has_mem) {
                 atomic_fetch_add_explicit(&st_unsupported_insns, 1, memory_order_relaxed);
+                unsup_note(u->w[k]);
+            }
         }
         if (!ok) {
             e->n = n0; e->nfix = nfix0; e->nrel = nrel0; e->npool = npool0; e->fail = false; e->hflags = hf0;
@@ -2283,6 +2775,12 @@ static bool one_mapping(const struct jit_units *U, int mod, uint64_t base) {
 }
 
 void jit_block_free(struct fiber_block *b) {
+    struct jit_segs *segs = b->jit_segs;
+    if (segs) {
+        for (uint32_t i = 0; i < segs->n; i++) recycle_give(segs->s[i].p, segs->s[i].bytes);
+        free(segs);
+        b->jit_segs = NULL;
+    }
     struct jit_ctx *ctx = b->jit_ctx;
     if (!ctx || !pic_on)
         return;
@@ -3003,6 +3501,29 @@ int jit_crash_recover(void *ucontext) {
         frame->native_fault_host_pc = 0;
         return 1;
     }
+    // Inline fault metadata after the faulting access (emit_guest_access).
+    bool in_native = region && pc >= (uintptr_t) region && pc + 16 <= (uintptr_t) region + REGION_SIZE;
+    if (frame && (in_native || in_aot_text(pc, NULL)) && !(pc & 3)) {
+        const uint32_t *meta = (const uint32_t *) pc;
+        if (meta[1] == FAULT_META_SKIP && meta[2] == FAULT_META_MAGIC) {
+            if (host_ctx_aarch64_reg(uc, 1) != (uintptr_t) &frame->cpu)
+                return -1;
+            uint32_t lo = meta[3], hi = meta[4];
+            uint64_t guest_pc;
+            if (hi & (1u << 17)) {   // PIC: slot base + offset
+                uintptr_t ctx = (uintptr_t) host_ctx_aarch64_fp(uc);
+                if (!ctx) return -1;
+                uint64_t base = *(const uint64_t *) (ctx + CTX_BLK + CTX_SLOT * (hi & 0xFFFFu) + 8);
+                guest_pc = base + (uint64_t) (int64_t) (int32_t) lo;
+            } else guest_pc = (uint64_t) lo | (uint64_t) (hi & 0xFFFFu) << 32;
+            frame->cpu.pc = guest_pc;
+            frame->cpu.segfault_addr = (host_ctx_aarch64_reg(uc, 9) - host_ctx_aarch64_reg(uc, 11)) & 0xFFFFFFFFFFFFull;
+            frame->cpu.segfault_was_write = (hi >> 16) & 1;
+            frame->jit_saved_pc = guest_pc;
+            frame->native_fault_host_pc = 0;
+            return 1;
+        }
+    }
     // Never send an unrecognised native prologue/helper/exit through the old
     // gadget replay path. AOT tables are immutable after pthread_once init.
     bool native = region && pc >= (uintptr_t) region && pc < (uintptr_t) region + REGION_SIZE;
@@ -3538,8 +4059,21 @@ void jit_report(void) {
         cm_write(map);
     if (rec_file)
         rec_write(rec_file);
+    unsup_dump();
+    if (getenv("ISH_JIT_STATS"))
+        fprintf(stderr, "JIT_UNITS: memory-after-write units %llu, memory insn failures %llu\n",
+                (unsigned long long) atomic_load(&st_mem_order_fail), (unsigned long long) atomic_load(&st_mem_bail_fail));
+    if (getenv("ISH_JIT_STATS"))
+        fprintf(stderr, "JIT_REGION: used %zu KB of %zu KB, exhausted %d, segments recycled %llu, reused %llu, region flushes %llu\n",
+                atomic_load(&region_used) / 1024, (size_t) REGION_SIZE / 1024, (int) atomic_load(&region_exhausted),
+                (unsigned long long) atomic_load(&st_recycled), (unsigned long long) atomic_load(&st_reused), (unsigned long long) atomic_load(&st_region_flushes));
     if (!getenv("ISH_JIT_STATS"))
         return;
+    fprintf(stderr, "JIT_BLOCK_END_FAIL:");
+    for (int r = 0; r < BE_REASONS; r++) fprintf(stderr, " %s=%llu", be_names[r], (unsigned long long) atomic_load(&st_be_reason[r]));
+    fprintf(stderr, " | other-kind top6:");
+    for (int k = 0; k < 64; k++) if (atomic_load(&st_be_kind[k])) fprintf(stderr, " %02x=%llu", k << 2, (unsigned long long) atomic_load(&st_be_kind[k]));
+    fputc('\n', stderr);
     fprintf(stderr,
             "🛠  JIT(%s): blocks %llu, segments %llu, units %llu, code %llu KB, compile %.1f ms | "
             "block ends %llu (not translated %llu), direct links %llu, loop blocks %llu | "
@@ -3557,6 +4091,10 @@ void jit_report(void) {
 static pthread_once_t init_once = PTHREAD_ONCE_INIT;
 
 static void jit_init(void) {
+#if TARGET_OS_OSX || defined(__linux__)
+    const char *mb = getenv("ISH_JIT_REGION_MB");
+    if (mb && atol(mb) >= 16 && atol(mb) <= 4096) region_size_bytes = (size_t) atol(mb) << 20;
+#endif
     if (env_off("ISH_JIT"))
         return;
     // Without a code region (-Djit_emit=false, or no executable memory at
@@ -3580,8 +4118,10 @@ static void jit_init(void) {
         return;
     }
     link_off = env_off("ISH_JIT_LINK");
+    recycle_off = env_off("ISH_JIT_RECYCLE");
     loop_off = env_off("ISH_JIT_LOOP");
     simd_on = !env_off("ISH_JIT_SIMD");
+    exclusive_on = !env_off("ISH_JIT_EXCLUSIVE");
 #ifndef ISH_JIT_NO_EMIT
     // AOT images are PIC code, so PIC is the default once one is linked in.
     const char *pic = getenv("ISH_JIT_PIC");
@@ -3707,6 +4247,7 @@ void jit_block_init(struct fiber_block *b) {
     b->native_entry = 0;
     b->jit_ctx = NULL;
     b->jit_idx = 0;
+    b->jit_segs = NULL;
 }
 
 void jit_block(struct fiber_block *b, struct jit_units *U) {

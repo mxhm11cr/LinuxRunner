@@ -153,4 +153,7 @@ int jit_ios_acquire(bool txm, char *detail, size_t size);
 #endif
 
 #endif
+// True (once per 10 s) when the code region is full and translations should be dropped.
+bool jit_region_flush_due(void);
+
 #endif

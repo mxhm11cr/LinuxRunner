@@ -19,7 +19,7 @@ environment=${LR_DESKTOP_ENVIRONMENT:-}
 [ -n "$environment" ] && [ "$environment" != linuxrunner ] || environment=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/linuxrunner/desktop-environment" 2>/dev/null || echo linuxrunner)
 case "$environment" in plasma|lxqt|enlightenment|wayfire|hyprland|xfce|i3|gnome|mate|cinnamon|budgie|cosmic) ;; *) environment=linuxrunner;; esac
 if [ "$environment" = xfce ] && ! command -v startxfce4 >/dev/null; then echo 'DESKTOP_STARTUP: xfce=not-installed; starting the LinuxRunner desktop (Settings › Desktop Environment › Install Xfce)'; environment=linuxrunner; fi
-if [ "$environment" = lxqt ] && ! command -v startlxqt >/dev/null; then echo 'DESKTOP_STARTUP: lxqt=not-installed; starting the LinuxRunner desktop (Settings › Desktop Environment › Install LXQt)'; environment=linuxrunner; fi
+if [ "$environment" = lxqt ] && ! command -v startlxqt >/dev/null && ! command -v lxqt-session >/dev/null; then echo 'DESKTOP_STARTUP: lxqt=not-installed; starting the LinuxRunner desktop (Settings › Desktop Environment › Install LXQt)'; environment=linuxrunner; fi
 if [ "$environment" = enlightenment ] && ! command -v enlightenment_start >/dev/null; then echo 'DESKTOP_STARTUP: enlightenment=not-installed; starting the LinuxRunner desktop (Settings › Desktop Environment › Install Enlightenment)'; environment=linuxrunner; fi
 if [ "$environment" = i3 ] && ! command -v i3 >/dev/null; then echo 'DESKTOP_STARTUP: i3=not-installed'; exit 127; fi
 if [ "$environment" = gnome ] && ! command -v gnome-shell >/dev/null; then echo 'DESKTOP_STARTUP: gnome=not-installed'; exit 127; fi
@@ -58,7 +58,7 @@ case "$environment" in gnome|mate|cinnamon|budgie)
  echo "DESKTOP_STARTUP: skipped autostart:${lr_skipped:- none}";;
 esac
 qt_desktop=0
-case "$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '\"')" in arch|archarm) qt_desktop=1;; esac
+case "$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '\"')" in arch|archarm|manjaro-arm|manjaro) qt_desktop=1;; esac
 if [ "$environment" = linuxrunner ]; then
 desktop_tools="openbox pcmanfm"
 [ "$qt_desktop" = 0 ] || desktop_tools="openbox pcmanfm-qt lxqt-panel"
@@ -177,7 +177,15 @@ EOF
  if [ -r /etc/xdg/openbox/rc.xml ] && [ -d /usr/share/themes/Onyx ]; then
   sed 's|<name>Clearlooks</name>|<name>Onyx</name>|' /etc/xdg/openbox/rc.xml | lxqt_default "$lxqt_config/openbox/rc.xml" || true
  fi
- startlxqt > "$session/lxqt.log" 2>&1 & wm=$!; panel=$wm; surface=$wm; limit=600
+ if command -v startlxqt >/dev/null; then startlxqt > "$session/lxqt.log" 2>&1 & wm=$!
+ else
+  # Fedora 44 ships only the Wayland launcher (startlxqtwayland); upstream's
+  # X11 startlxqt sets this environment and runs lxqt-session.
+  ( export XDG_CURRENT_DESKTOP=LXQt XDG_SESSION_DESKTOP=lxqt DESKTOP_SESSION=lxqt QT_PLATFORM_PLUGIN=lxqt
+    export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/usr/share" XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    exec lxqt-session ) > "$session/lxqt.log" 2>&1 & wm=$!
+ fi
+ panel=$wm; surface=$wm; limit=600
  echo "DESKTOP_STARTUP: environment=lxqt session=$wm"
 elif [ "$environment" = xfce ]; then
  # The full Xfce session (xfce4-session starts xfwm4, xfce4-panel, xfdesktop

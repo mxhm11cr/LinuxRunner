@@ -95,6 +95,7 @@ void LRSetDatalessMaterialization(void);
 + (NSString *)gpuMode;                     // automatic, metal, software
 + (void)setGPUMode:(NSString *)mode;
 + (NSDictionary *)gpuStatus;                 // mode, active renderer, detail
++ (NSString *)modesLog:(NSString *)mode;      // that mode's section of modes.log
 + (NSDictionary *)jitStatusReport;           // state (Interpreter Active … JIT Active), detail, counters
 + (void)retryJITWhenAuthorized;
 + (BOOL)requiresPreparedJITRegion;      // iOS 26+: StikDebug's TXM script protocol
@@ -156,6 +157,15 @@ void LRSetDatalessMaterialization(void);
 + (BOOL)activeEnvironmentIsVoid;
 + (nullable NSString *)activeFlavor;            // "pop", "zorin" on the Ubuntu base; nil otherwise
 + (nullable NSString *)activeDistributionID;
+// Startup recovery (RuntimeBridge.m): safe mode after a failed start.
++ (void)prepareRecoveryAtLaunch;
++ (nullable NSArray<NSString *> *)nixosRootShellCommand;
++ (nullable NSString *)safeModeReason;
++ (nullable NSDictionary *)lastHalt;
++ (BOOL)runtimeHalted;
++ (void)clearSafeMode;
++ (void)markBootStarted;
++ (void)runtimeHaltedWithStatus:(int)status;
 + (void)installLXQt:(void (^)(NSString *stage))progress completion:(void (^)(NSError * _Nullable error))completion;
 + (BOOL)lxqtInstalled;
 + (void)installEnlightenment:(void (^)(NSString *stage))progress completion:(void (^)(NSError * _Nullable error))completion;
@@ -165,6 +175,13 @@ void LRSetDatalessMaterialization(void);
 + (BOOL)wayfireBridgeDependenciesInstalled;
 + (void)installI3:(void (^)(NSString *stage))progress completion:(void (^)(NSError * _Nullable error))completion;
 + (BOOL)i3Installed;
+// Vulkan (Venus on KosmicKrisp): compiled in when the app embeds
+// KosmicKrisp.framework; enabled in Settings › Graphics; active after restart.
++ (BOOL)vulkanCompiledIn;
++ (BOOL)vulkanActive;
++ (BOOL)vulkanEnabled;
++ (void)setVulkanEnabled:(BOOL)enabled;
++ (NSString *)vulkanStatus;
 + (void)installDesktop:(NSString *)desktop progress:(void (^)(NSString *stage))progress completion:(void (^)(NSError * _Nullable error))completion;
 + (BOOL)desktopInstalled:(NSString *)desktop;   // mate, cinnamon, budgie
 // LinuxRunner Modes (Settings > Modes): opt-in services run by modes.sh.

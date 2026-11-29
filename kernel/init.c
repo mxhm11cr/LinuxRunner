@@ -1,4 +1,6 @@
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -11,6 +13,37 @@
 #include "kernel/calls.h"
 #include "kernel/init.h"
 #include "kernel/personality.h"
+
+// /dev/shm is a tmpfs on Linux: empty at every boot. Here it is a directory of
+// the root filesystem, so POSIX shared-memory objects a previous run left
+// behind (its processes were ended with the runtime) are removed at boot.
+// Programs that name objects after their PID (Pi-hole's FTL-<pid>-lock) would
+// otherwise find "their" object already there and refuse to start.
+static void empty_boot_tmpfs(const char *dir) {
+    struct fd *fd = generic_open(dir, O_RDONLY_ | O_DIRECTORY_, 0);
+    if (IS_ERR(fd)) return;
+    char (*names)[NAME_MAX + 1] = NULL;
+    size_t count = 0, capacity = 0;
+    struct dir_entry entry;
+    while (fd->ops->readdir && fd->ops->readdir(fd, &entry) > 0) {
+        if (!strcmp(entry.name, ".") || !strcmp(entry.name, "..")) continue;
+        if (count == capacity) {
+            size_t next = capacity ? capacity * 2 : 64;
+            void *grown = realloc(names, next * sizeof(*names));
+            if (!grown) break;
+            names = grown; capacity = next;
+        }
+        memcpy(names[count++], entry.name, sizeof(entry.name));
+        memset(&entry, 0, sizeof(entry));
+    }
+    fd_close(fd);
+    char path[MAX_PATH];
+    for (size_t i = 0; i < count; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        if (generic_unlinkat(AT_PWD, path) < 0) generic_rmdirat(AT_PWD, path);
+    }
+    free(names);
+}
 
 int prepare_guest_runtime_dirs(void) {
     int err = generic_mkdirat(AT_PWD, "/dev", 0755);
@@ -25,6 +58,7 @@ int prepare_guest_runtime_dirs(void) {
         return err;
     if (!S_ISDIR(stat.mode))
         return _ENOTDIR;
+    if (!getenv("ISH_KEEP_DEV_SHM")) empty_boot_tmpfs("/dev/shm");
     // Standard userspace fd paths are required by execveat script execution
     // and shell process substitution. Preserve any administrator-owned paths.
     static const char *links[][2] = {

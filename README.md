@@ -110,7 +110,7 @@ AirPlay receiver behavior varies. Plain screen mirroring shows the same image an
 | **Server Mode (24/7)** | Keeps the iPhone serving around the clock: screen awake, Linux in the background, services restarted after a relaunch, burn-in-safe screensaver. |
 | **Modes** | Agent Mode (Claude Code, Codex, OpenCode), RDP, SSH, Liftoff, Pocket Cloud (SMB/WebDAV NAS), Tailscale and Arcadia. |
 | **Linux desktops** | LinuxRunner Desktop, Xfce, LXQt, MATE, Cinnamon, Budgie, GNOME, COSMIC, i3, Enlightenment, Wayfire, Hyprland and KDE Plasma (availability depends on the distribution). |
-| **Optional ARM64 JIT** | Native translation when iOS permits it, with self-modifying-code fixes in this release; the interpreter remains available. |
+| **Optional ARM64 JIT** | Native translation when iOS permits it. New: **Built-in JIT** enables it inside the app (on-device pairing on iOS 27), plus self-modifying-code fixes; the interpreter remains available. |
 | **New distributions · Experimental** | **NixOS 26.05, Manjaro ARM, openSUSE Tumbleweed and Gentoo** join Debian, Arch Linux ARM, Fedora, Ubuntu, Pop!_OS, Zorin OS, Void, Kali, Alpine and SteamOS ARM64. |
 
 ## Supported Devices and Requirements
@@ -306,11 +306,32 @@ Tips for a phone that stays plugged in: turn on **iOS Settings → Battery → C
 
 ## JIT When You Want It. Interpreter When You Don’t.
 
-**JIT is not required to use LinuxRunner.** The ARM64 interpreter is the default execution path and works without enabling JIT. The optional JIT translates supported guest blocks into host instructions when the platform grants executable memory.
+**JIT is not required to use LinuxRunner.** The ARM64 interpreter is the default execution path and works without enabling JIT. The optional JIT translates guest code to native ARM64 when iOS allows it and falls back to the interpreter for anything it does not handle, so programs behave the same either way.
 
-To inspect it, enable **Settings → JIT**, . The page shows **JIT Status**, the running backend and translated-block counts. Choose **Interpreter**, **Automatic** or **JIT** as appropriate. **Attach with StikDebug** or **In-App one** and **Activate JIT Now** are experimental activation controls, not a guarantee that iOS will permit JIT.
+### New in 1.1.3: Built-in JIT
 
-Availability depends on OS restrictions, signing and the activation method. If permission is unavailable, LinuxRunner continues through the interpreter. JIT can benefit longer compute workloads while translation overhead can make short programs slower. [Execution details](docs/engine/IOS_JIT.md)
+LinuxRunner can now enable JIT **by itself, without opening another app**. A small helper inside the app does what StikDebug used to do: it talks to iOS's developer services through LocalDevVPN, mounts Apple's Developer Disk Image and attaches to LinuxRunner, and LinuxRunner then checks that JIT really works before it reports it as active.
+
+Open **Settings → JIT** (under Graphics & Performance) and follow the **Built-in JIT** card:
+
+1. **Pair with this iPhone (once).**
+   - **iOS 27 and later: no computer needed.** Tap **Pair on This Device**, then open **iOS Settings → Privacy & Security → Developer Mode**, tap **Pair Device**, choose **LinuxRunner** and type the code LinuxRunner shows. The pairing is saved automatically.
+   - **Earlier iOS versions:** make a pairing file once on a computer (jitterbugpair or iloader, or export it from SideStore) and tap **Import Pairing File**.
+   - The pairing stays on your device.
+2. **Install LocalDevVPN** from the App Store and connect it on Wi-Fi. iOS's developer services are reached through it; nothing leaves the iPhone.
+3. **Turn on Developer Mode** in **iOS Settings → Privacy & Security** if iOS shows it.
+4. **Tap Check Setup**, then **Enable JIT**. The first check downloads Apple's Developer Disk Image (about 20 MB). When it is done, the card says **JIT is active**.
+5. Optionally turn on **Enable at Launch**: whenever LocalDevVPN is connected, JIT is enabled each time LinuxRunner opens.
+
+Requirements: iOS 17.4 or later on an iPhone or iPad, and the app's extensions kept when you sign the IPA (the JIT helper is one of them). Built-in JIT does not work inside LiveContainer; use StikDebug there.
+
+### Or use StikDebug
+
+StikDebug still works as before: install StikDebug, import your pairing file in it, connect LocalDevVPN, then tap **Activate with StikDebug** (or **Use StikDebug Instead**) in **Settings → JIT**. On newer devices with iOS 26 and later, StikDebug uses its universal.js script; allow it when asked.
+
+### After activation
+
+JIT needs Wi-Fi and LocalDevVPN only while it is being enabled; once active it lasts until LinuxRunner is closed. The **Settings → JIT** page shows **JIT Status**, the running backend and translated-block counts, and lets you choose **Interpreter**, **Automatic** or **JIT**. If iOS does not allow JIT, LinuxRunner keeps running on the interpreter. JIT helps longer compute workloads most; translation overhead can make short programs slower. [Execution details](docs/engine/IOS_JIT.md)
 
 ## A Better ARM64 Runtime
 

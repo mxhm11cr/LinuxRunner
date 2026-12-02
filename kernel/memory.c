@@ -511,12 +511,30 @@ page_t pt_find_hole(struct mem *mem, pages_t size) {
 
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages) {
-    for (page_t page = start; page < start + pages; page++) {
-        if (mem_pt(mem, page) != NULL)
-            return false;
-    }
+    if (pages == 0)
+        return true;
+    if (start >= MEM_PAGES || pages > MEM_PAGES - start)
+        return false;
     if (mem_range_has_reservation(mem, start, pages))
         return false;
+    page_t end = start + pages;
+    page_t page = start;
+    while (page < end) {
+        struct pt_node *node = mem->pgdir;
+        unsigned level;
+        for (level = 0; level < 3 && node; level++)
+            node = node->children[PT_INDEX(page, level)];
+        if (!node) {
+            unsigned bits = (4 - level) * PT_BITS;
+            page_t next = ((page >> bits) + 1) << bits;
+            page = next < end ? next : end;
+            continue;
+        }
+        struct pt_entry *leaves = (struct pt_entry *)node;
+        if (leaves[PT_INDEX(page, 3)].data != NULL)
+            return false;
+        page++;
+    }
     return true;
 }
 
@@ -680,21 +698,33 @@ int mem_discard_private(struct mem *mem, page_t start, pages_t pages) {
     page_t end = page_range_end(start, pages);
     int error = 0;
     write_wrlock(&mem->lock);
-    for (page_t page = start; page < end; page++) {
+    for (page_t page = start; page < end; ) {
         struct pt_entry *entry = mem_pt(mem, page);
         if (!entry) {
-            if (!mem_find_reservation(mem, page)) error = _ENOMEM;
+            struct mem_reservation *res = mem_find_reservation(mem, page);
+            if (!res) {
+                error = _ENOMEM;
+                page++;
+                continue;
+            }
+            page_t next = page;
+            mem_next_page(mem, &next);
+            page_t r_end = page_range_end(res->start, res->pages);
+            page = next < r_end ? next : r_end;
             continue;
         }
-        if (!(entry->flags & P_ANONYMOUS) || (entry->flags & P_SHARED) || entry->data->fd)
+        if (!(entry->flags & P_ANONYMOUS) || (entry->flags & P_SHARED) || entry->data->fd) {
+            page++;
             continue;
+        }
         if (discard_host_page(mem, page, end)) {
-            page += real_page_size / PAGE_SIZE - 1;
+            page += real_page_size / PAGE_SIZE;
             continue;
         }
         unsigned flags = entry->flags & ~P_COW;
         int result = pt_map_nothing(mem, page, 1, flags);
         if (result < 0) { error = result; break; }
+        page++;
     }
     write_wrunlock(&mem->lock);
     return error;
@@ -708,20 +738,27 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
 #if ANON_MMAP_LIMIT_PAGES > 0
     long accounting_delta = 0;
 #endif
-    for (page_t page = start; page < start + pages; page++) {
+    page_t end = start + pages;
+    for (page_t page = start; page < end; ) {
         struct pt_entry *entry = mem_pt(mem, page);
-        if (entry && (flags & P_WRITE) && (entry->flags & P_NO_SHARED_WRITE))
-            return _EACCES;
-        if (entry == NULL) {
-            if (mem_find_reservation(mem, page) != NULL)
-                continue;
-            return _ENOMEM;
-        }
-    }
-    for (page_t page = start; page < start + pages; page++) {
-        struct pt_entry *entry = mem_pt(mem, page);
-        if (entry == NULL)
+        if (entry != NULL) {
+            if ((flags & P_WRITE) && (entry->flags & P_NO_SHARED_WRITE))
+                return _EACCES;
+            page++;
             continue;
+        }
+        struct mem_reservation *res = mem_find_reservation(mem, page);
+        if (res == NULL)
+            return _ENOMEM;
+        page_t r_end = page_range_end(res->start, res->pages);
+        page = r_end < end ? r_end : end;
+    }
+    for (page_t page = start; page < end; ) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL) {
+            mem_next_page(mem, &page);
+            continue;
+        }
         int old_flags = entry->flags;
         unsigned new_flags = flags | (old_flags & P_META_FLAGS);
 
@@ -747,6 +784,7 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         atomic_fetch_add(&anon_page_count, delta);
         accounting_delta += delta;
 #endif
+        page++;
     }
     int err = mem_set_reservation_flags(mem, start, pages, flags);
     if (err < 0)

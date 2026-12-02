@@ -349,6 +349,29 @@ static int proc_pid_environ_show(struct proc_entry *entry, struct proc_data *buf
     unlock(&task->general_lock); proc_put_task(task); return result;
 }
 
+static struct mem_reservation *next_reservation_from(struct mem *mem, page_t page,
+        page_t *start_out, page_t *end_out) {
+    struct mem_reservation *best = NULL;
+    page_t best_start = MEM_PAGES;
+    page_t best_end = MEM_PAGES;
+    for (struct mem_reservation *r = mem->reservations; r; r = r->next) {
+        if (r->pages == 0 || r->start >= MEM_PAGES)
+            continue;
+        page_t r_end = r->pages > MEM_PAGES - r->start ? MEM_PAGES : r->start + r->pages;
+        if (r_end <= page)
+            continue;
+        page_t eff_start = r->start > page ? r->start : page;
+        if (eff_start < best_start) {
+            best = r;
+            best_start = eff_start;
+            best_end = r_end;
+        }
+    }
+    *start_out = best_start;
+    *end_out = best_end;
+    return best;
+}
+
 void proc_maps_dump(struct task *task, struct proc_data *buf) {
     struct mem *mem = task->mem;
     if (mem == NULL)
@@ -357,12 +380,40 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
     read_wrlock(&mem->lock);
     page_t page = 0;
     while (page < MEM_PAGES) {
-        // find a region
-        while (page < MEM_PAGES && mem_pt(mem, page) == NULL) {
-            mem_next_page(mem, &page);
+        // Find the next materialized page table mapping and the next lazy
+        // reservation at or above `page`, emitting regions in ascending order.
+        page_t pt_page = page;
+        while (pt_page < MEM_PAGES && mem_pt(mem, pt_page) == NULL) {
+            mem_next_page(mem, &pt_page);
         }
-        if (page >= MEM_PAGES)
+        page_t res_start = MEM_PAGES, res_end = MEM_PAGES;
+        struct mem_reservation *res = next_reservation_from(mem, page, &res_start, &res_end);
+        if (pt_page >= MEM_PAGES && res == NULL)
             break;
+
+        if (res != NULL && res_start < pt_page) {
+            page_t start = res_start;
+            page_t end = res_end < pt_page ? res_end : pt_page;
+#ifdef GUEST_ARM64
+            proc_printf(buf, "%012llx-%012llx %c%c%c%c %08lx 00:00 %-10d %s\n",
+                    (unsigned long long)(start << PAGE_BITS),
+                    (unsigned long long)(end << PAGE_BITS),
+#else
+            proc_printf(buf, "%08x-%08x %c%c%c%c %08lx 00:00 %-10d %s\n",
+                    start << PAGE_BITS, end << PAGE_BITS,
+#endif
+                    res->flags & P_READ ? 'r' : '-',
+                    res->flags & P_WRITE ? 'w' : '-',
+                    res->flags & P_EXEC ? 'x' : '-',
+                    res->flags & P_SHARED ? 's' : 'p',
+                    0UL,
+                    0, // inode
+                    "");
+            page = end;
+            continue;
+        }
+
+        page = pt_page;
         page_t start = page;
         struct pt_entry *start_pt = mem_pt(mem, start);
         struct data *data = start_pt->data;
@@ -377,7 +428,7 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
             // region continues if data is the same or both are anonymous
             if (!(pt->data == data || (pt->flags & P_ANONYMOUS && start_pt->flags & P_ANONYMOUS)))
                 break;
-            mem_next_page(mem, &page);
+            page++;
         }
         page_t end = page;
 

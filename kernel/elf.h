@@ -4,6 +4,7 @@
 #include "misc.h"
 
 #define ELF_MAGIC "\177ELF"
+#define ELF_32BIT 1
 #define ELF_64BIT 2
 #define ELF_LITTLEENDIAN 1
 #define ELF_BIGENDIAN 2
@@ -12,6 +13,8 @@
 #define ELF_DYNAMIC 3
 
 // Machine types
+#define ELF_386     3       // EM_386
+#define ELF_X86_64  62      // EM_X86_64
 #define ELF_AARCH64 183     // EM_AARCH64
 #define ELF_MACHINE ELF_AARCH64
 #define ELF_CLASS   ELF_64BIT

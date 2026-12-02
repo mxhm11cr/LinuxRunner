@@ -865,12 +865,15 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     if (sockaddr_addr != 0) {
         if (sockaddr_len_addr == 0 || user_get(sockaddr_len_addr, sockaddr_len))
             return _EFAULT;
+        if ((int32_t) sockaddr_len < 0)
+            return _EINVAL;
         if (sockaddr_len > sizeof(struct sockaddr_max_))
             sockaddr_len = sizeof(struct sockaddr_max_);
         sockaddr_buffer_len = sockaddr_len;
+        sockaddr_len = sizeof(struct sockaddr_max_);
     }
 
-    struct sockaddr_max_ sockaddr;
+    struct sockaddr_max_ sockaddr = {0};
     int client;
     do {
         sockrestart_begin_listen_wait(sock);

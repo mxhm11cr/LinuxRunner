@@ -457,52 +457,59 @@ page_t pt_find_hole_high(struct mem *mem, pages_t size) {
     return BAD_PAGE;
 }
 
+static page_t pt_find_hole_low_res(struct mem *mem, pages_t size, page_t start) {
+    while (start > MMAP_HOLE_END && start - MMAP_HOLE_END >= size) {
+        page_t result = pt_find_hole_from(mem, size, start);
+        if (result == BAD_PAGE)
+            return BAD_PAGE;
+        page_t end = result + size;
+        bool overlap = false;
+        page_t next_start = result;
+        for (struct mem_reservation *r = mem->reservations; r; r = r->next) {
+            if (r->pages == 0)
+                continue;
+            page_t r_end = page_range_end(r->start, r->pages);
+            if (r_end <= r->start || (r->start < end && r_end > result)) {
+                overlap = true;
+                if (r->start <= MMAP_HOLE_END + 1)
+                    return BAD_PAGE;
+                page_t below = r->start - 1;
+                if (below < next_start)
+                    next_start = below;
+            }
+        }
+        if (!overlap)
+            return result;
+        if (next_start >= start)
+            return BAD_PAGE;
+        start = next_start;
+    }
+    return BAD_PAGE;
+}
+
 page_t pt_find_hole(struct mem *mem, pages_t size) {
     page_t start = mem->mmap_hint;
     if (start == 0 || start > MMAP_HOLE_START || start <= MMAP_HOLE_END + size)
         start = MMAP_HOLE_START;
 
-    // Try low address space with reservation awareness.
-    // If a candidate overlaps a reservation, retry below the reservation.
-    for (int attempt = 0; attempt < 10; attempt++) {
-        page_t result = pt_find_hole_from(mem, size, start);
-        if (result == BAD_PAGE)
-            break;
-        if (!mem_range_has_reservation(mem, result, size)) {
-            mem->mmap_hint = (result > 0) ? result - 1 : 0;
-            return result;
-        }
-        // Skip below the overlapping reservation
-        for (struct mem_reservation *r = mem->reservations; r; r = r->next) {
-            if (r->start < result + size && r->start + r->pages > result) {
-                start = (r->start > 0) ? r->start - 1 : 0;
-                break;
-            }
-        }
+    // Try low address space with reservation awareness from mmap_hint downward,
+    // then wrap around from MMAP_HOLE_START if needed.
+    page_t result = pt_find_hole_low_res(mem, size, start);
+    if (result != BAD_PAGE) {
+        mem->mmap_hint = (result > 0) ? result - 1 : 0;
+        return result;
     }
 
-    // Wrap around from top
     if (start < MMAP_HOLE_START) {
-        start = MMAP_HOLE_START;
-        for (int attempt = 0; attempt < 10; attempt++) {
-            page_t result = pt_find_hole_from(mem, size, start);
-            if (result == BAD_PAGE)
-                break;
-            if (!mem_range_has_reservation(mem, result, size)) {
-                mem->mmap_hint = (result > 0) ? result - 1 : 0;
-                return result;
-            }
-            for (struct mem_reservation *r = mem->reservations; r; r = r->next) {
-                if (r->start < result + size && r->start + r->pages > result) {
-                    start = (r->start > 0) ? r->start - 1 : 0;
-                    break;
-                }
-            }
+        result = pt_find_hole_low_res(mem, size, MMAP_HOLE_START);
+        if (result != BAD_PAGE) {
+            mem->mmap_hint = (result > 0) ? result - 1 : 0;
+            return result;
         }
     }
 
     // Low 4GB exhausted — try high address space (above 4GB).
-    page_t result = pt_find_hole_high(mem, size);
+    result = pt_find_hole_high(mem, size);
     if (result != BAD_PAGE && !mem_range_has_reservation(mem, result, size))
         return result;
 

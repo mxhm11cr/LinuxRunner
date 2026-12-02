@@ -8,6 +8,11 @@
 #define N_PARENT_DIR_WRITE 4
 // stat follows a magic link to the held inode, including unlinked files.
 #define N_STAT_TARGET 8
+#define N_RESOLVE_NO_XDEV 16
+#define N_RESOLVE_NO_MAGICLINKS 32
+#define N_RESOLVE_NO_SYMLINKS 64
+#define N_RESOLVE_BENEATH 128
+#define N_RESOLVE_IN_ROOT 256
 
 // Normalizes the path specified and writes the result into the out buffer.
 //

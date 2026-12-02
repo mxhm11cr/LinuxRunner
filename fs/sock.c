@@ -554,11 +554,12 @@ static int unix_abstract_get(const char *name, struct fd *bind_fd, uint32_t *soc
         list_add(bucket, &sock->links);
     }
 
-    sock->refcount++;
+    if (bind_fd != NULL) {
+        sock->refcount++;
+        bind_fd->socket.unix_name_abstract = sock;
+    }
     unlock(&unix_abstract_lock);
     *socket_id = sock->socket_id;
-    if (bind_fd != NULL)
-        bind_fd->socket.unix_name_abstract = sock;
     return 0;
 }
 

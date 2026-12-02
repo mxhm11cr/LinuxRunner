@@ -653,6 +653,82 @@ static int shebang_exec_depth(struct fd *fd, const char *file, struct exec_args 
     return err;
 }
 
+// Transparent binfmt dispatch for x86 / x86-64 ELF binaries when FEX is
+// installed at /usr/bin/FEX inside the guest rootfs.
+static int fex_binfmt_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
+    if (!fd->ops->pread || file == NULL)
+        return _ENOEXEC;
+
+    byte_t hdr[20];
+    if (fd->ops->pread(fd, hdr, sizeof(hdr), 0) != sizeof(hdr))
+        return _ENOEXEC;
+    if (memcmp(hdr, ELF_MAGIC, 4) != 0)
+        return _ENOEXEC;
+    byte_t bitness = hdr[4];
+    byte_t endian = hdr[5];
+    byte_t elfversion1 = hdr[6];
+    uint16_t type = (uint16_t) hdr[16] | ((uint16_t) hdr[17] << 8);
+    uint16_t machine = (uint16_t) hdr[18] | ((uint16_t) hdr[19] << 8);
+    if (endian != ELF_LITTLEENDIAN || elfversion1 != 1 ||
+            (type != ELF_EXECUTABLE && type != ELF_DYNAMIC))
+        return _ENOEXEC;
+    bool is_x86_64 = (bitness == ELF_64BIT && machine == ELF_X86_64);
+    bool is_x86_32 = (bitness == ELF_32BIT && machine == ELF_386);
+    if (!is_x86_64 && !is_x86_32)
+        return _ENOEXEC;
+
+    static const char fex_path[] = "/usr/bin/FEX";
+    struct fd *interpreter_fd = generic_open_execat(AT_PWD, fex_path, 0);
+    if (IS_ERR(interpreter_fd))
+        return _ENOEXEC;
+    struct statbuf interpreter_stat;
+    int err = interpreter_fd->mount->fs->fstat(interpreter_fd, &interpreter_stat);
+    if (!err && (!S_ISREG(interpreter_stat.mode) || !(interpreter_stat.mode & 0111) ||
+            interpreter_fd->mount->flags & MS_NOEXEC_))
+        err = _EACCES;
+    if (!err)
+        err = access_check(&interpreter_stat, AC_X);
+    if (err < 0) {
+        fd_close(interpreter_fd);
+        return err == _ENOENT ? _ENOEXEC : err;
+    }
+
+    struct exec_args argv_rest = {
+        .count = argv.count > 0 ? argv.count - 1 : 0,
+        .args = argv.count > 0 ? argv.args + strlen(argv.args) + 1 : argv.args,
+    };
+    size_t args_rest_size = args_size(argv_rest);
+    size_t prefix_size = strlen(fex_path) + 1 + strlen(file) + 1;
+    if (args_rest_size + prefix_size >= ARGV_MAX) {
+        fd_close(interpreter_fd);
+        return _E2BIG;
+    }
+
+    char *new_argv_buf = malloc(ARGV_MAX);
+    if (new_argv_buf == NULL) {
+        fd_close(interpreter_fd);
+        return _ENOMEM;
+    }
+    struct exec_args new_argv = {.args = new_argv_buf};
+    size_t n = 0;
+    strcpy(new_argv_buf + n, fex_path);
+    n += strlen(fex_path) + 1;
+    new_argv.count++;
+    strcpy(new_argv_buf + n, file);
+    n += strlen(file) + 1;
+    new_argv.count++;
+    if (argv_rest.count > 0) {
+        memcpy(new_argv_buf + n, argv_rest.args, args_rest_size);
+        new_argv.count += argv_rest.count;
+    }
+
+    err = format_exec(interpreter_fd, fex_path, new_argv, envp,
+            (struct exec_ids) {current->euid, current->egid, false});
+    fd_close(interpreter_fd);
+    free(new_argv_buf);
+    return err;
+}
+
 // The caller owns fd. Reads use pread so executing an open descriptor does
 // not change its shared open-file-description offset (or depend on its path).
 static int do_execve_fd(struct fd *fd, const char *file, struct exec_args argv,
@@ -700,12 +776,14 @@ static int do_execve_fd(struct fd *fd, const char *file, struct exec_args argv,
     if (err) return err;
     err = format_exec(fd, file, argv, envp, ids);
     if (err == _ENOEXEC) {
-        // Linux ignores set-ID mode bits on scripts.
+        // Linux ignores set-ID mode bits on interpreters/scripts.
         ids = (struct exec_ids) {current->euid, current->egid};
         permitted = current->euid == 0 ? current->cap_bounding | current->cap_inheritable : 0;
         if (current->no_new_privs || current->ptrace.traced) permitted &= current->cap_permitted;
         effective = current->euid == 0;
-        err = shebang_exec(fd, file, argv, envp, script_inaccessible);
+        err = fex_binfmt_exec(fd, file, argv, envp);
+        if (err == _ENOEXEC)
+            err = shebang_exec(fd, file, argv, envp, script_inaccessible);
     }
     if (err < 0) {
         fdtable_restore_current(displaced);

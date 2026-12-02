@@ -112,6 +112,8 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
 #endif
     page_t page;
     bool caller_hint_used = false;
+    bool fixed = (flags & MMAP_FIXED) != 0;
+    bool fixed_noreplace = (flags & MMAP_FIXED_NOREPLACE) != 0;
     if (addr != 0) {
         if (PGOFFSET(addr) != 0)
             return _EINVAL;
@@ -124,20 +126,20 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
         // high-derived metadata corrupts allocator freelists. Only reject
         // ranges outside the 48-bit user address space, and protect the low
         // 4GB stack gap from low-address hints.
-        if (page > USER_ADDR_MAX_PAGE || pages > USER_ADDR_MAX_PAGE - page ||
-                (page < 0x100000 && page + pages > STACK_TOP_PAGE)) {
-            if (flags & MMAP_FIXED)
+        page_t stack_guard = fixed ? STACK_TOP_PAGE : (STACK_TOP_PAGE - 0x400);
+        if (page > USER_ADDR_MAX_PAGE || pages > USER_ADDR_MAX_PAGE + 1 - page ||
+                (page < 0x100000 && page + pages > stack_guard)) {
+            if (fixed || fixed_noreplace)
                 return _ENOMEM;
             addr = 0;
             page = 0;
         }
 #endif
-        if (addr != 0 && !(flags & MMAP_FIXED) && !pt_is_hole(current->mem, page, pages))
+        if (addr != 0 && !fixed && !pt_is_hole(current->mem, page, pages)) {
+            if (fixed_noreplace)
+                return _EEXIST;
             addr = 0;
-#ifdef GUEST_ARM64
-        if (addr != 0 && !(flags & MMAP_FIXED) && mem_range_has_reservation(current->mem, page, pages))
-            addr = 0;
-#endif
+        }
         if (addr != 0)
             caller_hint_used = true;
     }
@@ -575,12 +577,19 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     // Linux returns ENOMEM if any page in the range is unmapped. Lazy
     // reservations count as mappings because they represent PROT_NONE VMAs.
     read_wrlock(&current->mem->lock);
-    for (page_t page = PAGE(addr); page < PAGE(addr) + PAGE_ROUND_UP(len); page++) {
-        if (mem_pt(current->mem, page) == NULL &&
-                mem_find_reservation(current->mem, page) == NULL) {
+    page_t madv_end = PAGE(addr) + PAGE_ROUND_UP(len);
+    for (page_t page = PAGE(addr); page < madv_end; ) {
+        if (mem_pt(current->mem, page) != NULL) {
+            page++;
+            continue;
+        }
+        struct mem_reservation *res = mem_find_reservation(current->mem, page);
+        if (res == NULL) {
             read_wrunlock(&current->mem->lock);
             return _ENOMEM;
         }
+        page_t r_end = res->pages > MEM_PAGES - res->start ? MEM_PAGES : res->start + res->pages;
+        page = r_end < madv_end ? r_end : madv_end;
     }
     read_wrunlock(&current->mem->lock);
 

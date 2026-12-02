@@ -3179,6 +3179,15 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
             else if (op0 == 3 && op1 == 0 && CRn == 0 && CRm == 6 && op2 == 1) {
                 sysreg_id = SYSREG_ID_ID_AA64ISAR1_EL1;
             }
+            // ID_AA64ISAR2..3_EL1: op0=3, op1=0, CRn=0, CRm=6, op2=2..3
+            // Report no optional ARMv8.7+/v8.9+ ISA extensions beyond the base ABI.
+            else if (op0 == 3 && op1 == 0 && CRn == 0 && CRm == 6 && (op2 == 2 || op2 == 3)) {
+                sysreg_id = SYSREG_ID_ZERO;
+            }
+            // ID_AA64PFR2_EL1: op0=3, op1=0, CRn=0, CRm=4, op2=2
+            else if (op0 == 3 && op1 == 0 && CRn == 0 && CRm == 4 && op2 == 2) {
+                sysreg_id = SYSREG_ID_ZERO;
+            }
             // ID_AA64MMFR0..3_EL1: op0=3, op1=0, CRn=0, CRm=7, op2=0..3
             // Report no optional memory-model extensions beyond the base ABI.
             else if (op0 == 3 && op1 == 0 && CRn == 0 && CRm == 7 && op2 <= 3) {

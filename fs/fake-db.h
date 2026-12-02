@@ -5,6 +5,8 @@
 #include "fs/fix_path.h"
 #include "misc.h"
 
+struct fakefs_case_alias;
+
 struct fakefs_db {
     sqlite3 *db;
     struct {
@@ -23,6 +25,11 @@ struct fakefs_db {
         sqlite3_stmt *path_rename;
         sqlite3_stmt *path_from_inode;
         sqlite3_stmt *try_cleanup_inode;
+        sqlite3_stmt *alias_load;
+        sqlite3_stmt *alias_set;
+        sqlite3_stmt *alias_del;
+        sqlite3_stmt *alias_del_subtree;
+        sqlite3_stmt *alias_rename;
     } stmt;
     sqlite3_mutex *lock;
     // Read transactions open lazily (only when a query misses the caches),
@@ -40,6 +47,11 @@ struct fakefs_db {
     struct fakefs_path_cache_entry *path_cache;
     struct fakefs_inode_cache_entry *inode_cache;
     uint64_t cache_hits, cache_misses;
+    // Case-collision aliases for case-insensitive host filesystems (macOS APFS / Simulator).
+    bool case_insensitive;
+    struct fakefs_case_alias *aliases;
+    size_t alias_count;
+    uint64_t alias_gen, alias_seq;
     // Other processes (the FileProvider extension) may write the same
     // database: any change of meta.db or its WAL invalidates the caches.
     char *db_path;
@@ -85,5 +97,12 @@ void inode_write_stat(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat
 void path_link(struct fakefs_db *fs, const char *src, const char *dst);
 inode_t path_unlink(struct fakefs_db *fs, const char *path);
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
+
+bool fakefs_alias_to_host_locked(struct fakefs_db *fs, const char *guest_path, char *host_out, size_t cap);
+bool fakefs_alias_from_host_locked(struct fakefs_db *fs, const char *host_path, char *guest_out, size_t cap);
+void fakefs_alias_set_locked(struct fakefs_db *fs, const char *guest_path, const char *host_path);
+void fakefs_alias_del_locked(struct fakefs_db *fs, const char *guest_path);
+void fakefs_alias_rename_locked(struct fakefs_db *fs, const char *guest_src, const char *guest_dst,
+        const char *host_src, const char *host_dst, bool dst_is_aliased);
 
 #endif

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <archive.h>
 #include <archive_entry.h>
 #include "platform/guest_file_caps.h"
@@ -74,6 +75,7 @@ static const char *schema = Q(
     create table stats (inode integer primary key, stat blob);
     create table paths (path blob primary key, inode integer references stats(inode));
     create index inode_to_path on paths (inode, path);
+    create table if not exists case_aliases (guest_path blob primary key, host_path blob unique);
     // no index is needed on stats, because the rows are ordered by the primary key
     pragma user_version=3;
 );
@@ -88,11 +90,236 @@ static bool strip_import_prefix(const char *prefix, char *path) {
     return true;
 }
 
+struct import_alias {
+    char *guest;
+    size_t guest_len;
+    char *host;
+    size_t host_len;
+};
+
+struct import_alias_list {
+    struct import_alias *items;
+    size_t count;
+    size_t cap;
+    uint64_t seq;
+    bool case_insensitive;
+};
+
 struct import_resources {
     int root_fd, entry_fd;
     sqlite3 *db;
     struct archive *archive;
+    struct import_alias_list aliases;
 };
+
+static bool import_alias_to_host(const struct import_alias_list *al, const char *guest_path, char *host_out, size_t cap) {
+    size_t guest_len = strlen(guest_path);
+    if (al->case_insensitive) {
+        const struct import_alias *best = NULL;
+        for (size_t i = 0; i < al->count; i++) {
+            const struct import_alias *a = &al->items[i];
+            if (a->guest_len == 0 || a->guest_len > guest_len)
+                continue;
+            if (memcmp(guest_path, a->guest, a->guest_len) != 0)
+                continue;
+            if (guest_path[a->guest_len] != '\0' && guest_path[a->guest_len] != '/')
+                continue;
+            if (!best || a->guest_len > best->guest_len)
+                best = a;
+        }
+        if (best) {
+            size_t tail_len = guest_len - best->guest_len;
+            size_t total = best->host_len + tail_len + 1;
+            if (total <= cap) {
+                memcpy(host_out, best->host, best->host_len);
+                memcpy(host_out + best->host_len, guest_path + best->guest_len, tail_len + 1);
+                return true;
+            }
+        }
+    }
+    if (guest_len + 1 <= cap)
+        memcpy(host_out, guest_path, guest_len + 1);
+    else if (cap > 0)
+        host_out[0] = '\0';
+    return false;
+}
+
+static bool import_alias_add(struct import_alias_list *al, const char *guest_path, const char *host_path) {
+    for (size_t i = 0; i < al->count; i++) {
+        if (strcmp(al->items[i].guest, guest_path) == 0) {
+            char *h = strdup(host_path);
+            if (!h) return false;
+            free(al->items[i].host);
+            al->items[i].host = h;
+            al->items[i].host_len = strlen(h);
+            return true;
+        }
+    }
+    if (al->count == al->cap) {
+        size_t next_cap = al->cap ? al->cap * 2 : 16;
+        struct import_alias *next = realloc(al->items, next_cap * sizeof(*next));
+        if (!next) return false;
+        al->items = next;
+        al->cap = next_cap;
+    }
+    char *g = strdup(guest_path);
+    char *h = strdup(host_path);
+    if (!g || !h) {
+        free(g);
+        free(h);
+        return false;
+    }
+    struct import_alias *entry = &al->items[al->count++];
+    entry->guest = g;
+    entry->guest_len = strlen(g);
+    entry->host = h;
+    entry->host_len = strlen(h);
+    return true;
+}
+
+static bool import_path_exists(sqlite3_stmt *select_path, const char *guest_path) {
+    sqlite3_bind_blob64(select_path, 1, guest_path, strlen(guest_path), SQLITE_TRANSIENT);
+    int rc = sqlite3_step(select_path);
+    sqlite3_reset(select_path);
+    return rc == SQLITE_ROW;
+}
+
+static bool import_host_exists(int root_fd, const char *host_path) {
+    if (host_path[0] == '\0')
+        return true;
+    struct stat st;
+    return fstatat(root_fd, fix_path(host_path), &st, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+static bool import_next_alias(int root_fd, struct import_alias_list *al,
+        sqlite3 *db, sqlite3_stmt *insert_alias, const char *guest_path,
+        const char *cand, char *host_out, size_t cap, struct fakefsify_error *err_out) {
+    for (int tries = 0; tries < 65536; tries++) {
+        uint64_t seq = al->seq++;
+        int n = snprintf(host_out, cap, "%s.#ish#%llu", cand, (unsigned long long) seq);
+        if (n < 0 || (size_t) n >= cap) {
+            FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+        }
+        if (!import_host_exists(root_fd, host_out)) {
+            if (!import_alias_add(al, guest_path, host_out)) {
+                FILL_ERR(ERR_POSIX, ENOMEM, strerror(ENOMEM));
+            }
+            sqlite3_bind_blob64(insert_alias, 1, guest_path, strlen(guest_path), SQLITE_TRANSIENT);
+            sqlite3_bind_blob64(insert_alias, 2, host_out, strlen(host_out), SQLITE_TRANSIENT);
+            if (sqlite3_step(insert_alias) == SQLITE_ERROR)
+                HANDLE_ERR(db);
+            sqlite3_reset(insert_alias);
+            return true;
+        }
+    }
+    FILL_ERR(ERR_POSIX, EEXIST, strerror(EEXIST));
+}
+
+static bool import_prepare_host_path(int root_fd, struct import_alias_list *al,
+        sqlite3 *db, sqlite3_stmt *select_path, sqlite3_stmt *insert_alias,
+        const char *guest_path, char *cand_out, size_t cand_cap,
+        char *host_out, size_t cap, bool *is_new_out, struct fakefsify_error *err_out) {
+    *is_new_out = false;
+    if (guest_path[0] == '\0' || !al->case_insensitive) {
+        int n = snprintf(host_out, cap, "%s", guest_path);
+        if (n < 0 || (size_t) n >= cap) {
+            FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+        }
+        if (cand_out) {
+            int cn = snprintf(cand_out, cand_cap, "%s", host_out);
+            if (cn < 0 || (size_t) cn >= cand_cap) {
+                FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+            }
+        }
+        return true;
+    }
+    if (import_path_exists(select_path, guest_path)) {
+        import_alias_to_host(al, guest_path, host_out, cap);
+        if (cand_out) snprintf(cand_out, cand_cap, "%s", host_out);
+        return true;
+    }
+    *is_new_out = true;
+    const char *slash = strrchr(guest_path, '/');
+    if (!slash) {
+        FILL_ERR(ERR_POSIX, EINVAL, "invalid archive path");
+    }
+    size_t parent_len = (size_t) (slash - guest_path);
+    char parent_guest[PATH_MAX];
+    if (parent_len >= sizeof(parent_guest)) {
+        FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+    }
+    memcpy(parent_guest, guest_path, parent_len);
+    parent_guest[parent_len] = '\0';
+    char parent_host[PATH_MAX];
+    import_alias_to_host(al, parent_guest, parent_host, sizeof(parent_host));
+    char cand[PATH_MAX];
+    int n = snprintf(cand, sizeof(cand), "%s%s", parent_host, slash);
+    if (n < 0 || (size_t) n >= sizeof(cand)) {
+        FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+    }
+    if (cand_out) {
+        int cn = snprintf(cand_out, cand_cap, "%s", cand);
+        if (cn < 0 || (size_t) cn >= cand_cap) {
+            FILL_ERR(ERR_POSIX, ENAMETOOLONG, strerror(ENAMETOOLONG));
+        }
+    }
+    if (!import_host_exists(root_fd, cand)) {
+        snprintf(host_out, cap, "%s", cand);
+        return true;
+    }
+    return import_next_alias(root_fd, al, db, insert_alias, guest_path, cand, host_out, cap, err_out);
+}
+
+static bool import_ensure_parents(int root_fd, struct import_alias_list *al,
+        sqlite3 *db, sqlite3_stmt *select_path, sqlite3_stmt *insert_alias,
+        sqlite3_stmt *insert_stat, sqlite3_stmt *insert_path,
+        const char *entry_path, struct fakefsify_error *err_out) {
+    char *copy = strdup(entry_path);
+    if (!copy)
+        POSIX_ERR();
+    char *slash = copy;
+    while ((slash = strchr(*slash ? slash + 1 : slash, '/')) != NULL) {
+        *slash = '\0';
+        if (!import_path_exists(select_path, copy)) {
+            char cand_host[PATH_MAX];
+            char parent_host[PATH_MAX];
+            bool is_new = false;
+            if (!import_prepare_host_path(root_fd, al, db, select_path, insert_alias, copy, cand_host, sizeof(cand_host), parent_host, sizeof(parent_host), &is_new, err_out)) {
+                free(copy);
+                return false;
+            }
+            int err = mkdirat(root_fd, fix_path(parent_host), 0777);
+            for (int tries = 0; err < 0 && errno == EEXIST && al->case_insensitive && is_new && tries < 64; tries++) {
+                if (!import_next_alias(root_fd, al, db, insert_alias, copy, cand_host, parent_host, sizeof(parent_host), err_out)) {
+                    free(copy);
+                    return false;
+                }
+                err = mkdirat(root_fd, fix_path(parent_host), 0777);
+            }
+            if (err < 0 && errno != EEXIST) {
+                free(copy);
+                POSIX_ERR();
+            }
+            struct ish_stat dir_stat = {.mode = S_IFDIR | 0755};
+            sqlite3_bind_blob64(insert_stat, 1, &dir_stat, sizeof(dir_stat), SQLITE_TRANSIENT);
+            if (sqlite3_step(insert_stat) == SQLITE_ERROR) {
+                free(copy);
+                HANDLE_ERR(db);
+            }
+            sqlite3_reset(insert_stat);
+            sqlite3_bind_blob64(insert_path, 1, copy, strlen(copy), SQLITE_TRANSIENT);
+            sqlite3_bind_int64(insert_path, 2, sqlite3_last_insert_rowid(db));
+            if (sqlite3_step(insert_path) == SQLITE_ERROR) {
+                free(copy);
+                HANDLE_ERR(db);
+            }
+            sqlite3_reset(insert_path);
+        }
+        *slash = '/';
+    }
+    free(copy);
+    return true;
+}
 
 static bool valid_utf8(const char *text) {
     if (!text) return true;
@@ -125,14 +352,17 @@ static bool pax_original_names(struct archive *archive, struct archive_entry *en
     // bytes are the desired Linux names. Accept only this specific warning;
     // malformed UTF-8, checksum/codec errors and every other warning still fail.
     static const char *const messages[] = {
-        "Pathname can't be converted from UTF-8 to current locale.",
-        "Linkname can't be converted from UTF-8 to current locale.",
-        "Uname can't be converted from UTF-8 to current locale.",
-        "Gname can't be converted from UTF-8 to current locale.",
+        "Pathname can't be converted from UTF-8 to current locale",
+        "Linkname can't be converted from UTF-8 to current locale",
+        "Uname can't be converted from UTF-8 to current locale",
+        "Gname can't be converted from UTF-8 to current locale",
     };
     bool conversion = false;
-    for (size_t i = 0; i < sizeof messages / sizeof *messages; i++)
-        if (!strcmp(warning, messages[i])) conversion = true;
+    for (size_t i = 0; i < sizeof messages / sizeof *messages; i++) {
+        size_t len = strlen(messages[i]);
+        if (!strncmp(warning, messages[i], len) && (warning[len] == '\0' || (warning[len] == '.' && warning[len + 1] == '\0')))
+            conversion = true;
+    }
     if (!conversion || !archive_entry_pathname(entry)) return false;
     if (!valid_utf8(archive_entry_pathname(entry)) || !valid_utf8(archive_entry_symlink(entry)) ||
         !valid_utf8(archive_entry_hardlink(entry)) || !valid_utf8(archive_entry_uname(entry)) || !valid_utf8(archive_entry_gname(entry))) return false;
@@ -162,6 +392,12 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
     resources->root_fd = root_fd;
     if (root_fd < 0)
         POSIX_ERR();
+    resources->aliases.seq = 1;
+#ifdef _PC_CASE_SENSITIVE
+    resources->aliases.case_insensitive = (fpathconf(root_fd, _PC_CASE_SENSITIVE) == 0);
+#else
+    resources->aliases.case_insensitive = false;
+#endif
 
     // open the database
     snprintf(path_tmp, sizeof(path_tmp), "%s/meta.db", fs);
@@ -179,7 +415,9 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
     if (archive == NULL)
         ARCHIVE_ERR(archive);
     archive_read_support_filter_gzip(archive);
-    archive_read_support_filter_xz(archive); // Kali publishes .tar.xz root filesystems
+    archive_read_support_filter_bzip2(archive);
+    archive_read_support_filter_xz(archive); // Kali and Debian publish .tar.xz root filesystems
+    archive_read_support_filter_zstd(archive);
     archive_read_support_format_tar(archive);
     // A descriptor is a stream (for example a pipe from the SteamOS image
     // reader); its producer reports progress, so only cancellation is polled.
@@ -199,6 +437,8 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
     sqlite3_stmt *insert_stat = PREPARE("insert into stats (stat) values (?)");
     sqlite3_stmt *insert_path = PREPARE("insert or replace into paths values (?, ?)");
     sqlite3_stmt *insert_hardlink = PREPARE("insert or replace into paths values (?, (select inode from paths where path = ? limit 1))");
+    sqlite3_stmt *select_path = PREPARE("select 1 from paths where path = ? limit 1");
+    sqlite3_stmt *insert_alias = PREPARE("insert or replace into case_aliases (guest_path, host_path) values (?, ?)");
 
     bool archive_has_root = false;
 
@@ -230,7 +470,22 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
             if (!strip_import_prefix(strip_prefix, hardlink_path)) {
                 FILL_ERR(ERR_POSIX, EINVAL, "archive hardlink outside its expected top-level directory");
             }
-            if (linkat(root_fd, fix_path(hardlink_path), root_fd, fix_path(entry_path), 0) < 0)
+            if (!import_ensure_parents(root_fd, &resources->aliases, db, select_path, insert_alias, insert_stat, insert_path, entry_path, err_out))
+                return false;
+            char host_src[PATH_MAX];
+            char cand_dst[PATH_MAX];
+            char host_dst[PATH_MAX];
+            bool is_new = false;
+            import_alias_to_host(&resources->aliases, hardlink_path, host_src, sizeof(host_src));
+            if (!import_prepare_host_path(root_fd, &resources->aliases, db, select_path, insert_alias, entry_path, cand_dst, sizeof(cand_dst), host_dst, sizeof(host_dst), &is_new, err_out))
+                return false;
+            int link_err = linkat(root_fd, fix_path(host_src), root_fd, fix_path(host_dst), 0);
+            for (int tries = 0; link_err < 0 && errno == EEXIST && resources->aliases.case_insensitive && is_new && tries < 64; tries++) {
+                if (!import_next_alias(root_fd, &resources->aliases, db, insert_alias, entry_path, cand_dst, host_dst, sizeof(host_dst), err_out))
+                    return false;
+                link_err = linkat(root_fd, fix_path(host_src), root_fd, fix_path(host_dst), 0);
+            }
+            if (link_err < 0)
                 POSIX_ERR();
             sqlite3_bind_blob64(insert_hardlink, 1, entry_path, strlen(entry_path), SQLITE_TRANSIENT);
             sqlite3_bind_blob64(insert_hardlink, 2, hardlink_path, strlen(hardlink_path), SQLITE_TRANSIENT);
@@ -238,19 +493,14 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
             continue;
         }
 
-        // mkdir -p
-        char *entry_path_copy = strdup(entry_path);
-        char *slash = entry_path_copy;
-        while ((slash = strchr(*slash ? slash + 1 : slash, '/')) != NULL) {
-            *slash = '\0';
-            int err = mkdirat(root_fd, fix_path(entry_path_copy), 0777);
-            *slash = '/';
-            if (err < 0) {
-                if (errno == EEXIST) continue;
-                POSIX_ERR();
-            }
-        }
-        free(entry_path_copy);
+        if (!import_ensure_parents(root_fd, &resources->aliases, db, select_path, insert_alias, insert_stat, insert_path, entry_path, err_out))
+            return false;
+
+        char cand_path[PATH_MAX];
+        char host_path[PATH_MAX];
+        bool is_new = false;
+        if (!import_prepare_host_path(root_fd, &resources->aliases, db, select_path, insert_alias, entry_path, cand_path, sizeof(cand_path), host_path, sizeof(host_path), &is_new, err_out))
+            return false;
 
         int fd = -1;
         // first, create node
@@ -260,7 +510,12 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
             case AE_IFBLK:
             case AE_IFCHR:
             case AE_IFSOCK:
-                fd = openat(root_fd, fix_path(entry_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                fd = openat(root_fd, fix_path(host_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                for (int tries = 0; fd < 0 && errno == EEXIST && resources->aliases.case_insensitive && is_new && tries < 64; tries++) {
+                    if (!import_next_alias(root_fd, &resources->aliases, db, insert_alias, entry_path, cand_path, host_path, sizeof(host_path), err_out))
+                        return false;
+                    fd = openat(root_fd, fix_path(host_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                }
                 resources->entry_fd = fd;
                 if (fd < 0) {
                     if (errno == EISDIR) continue; // assuming it's case insensitivity
@@ -269,14 +524,26 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
                 break;
 
             case AE_IFDIR:
-                err = mkdirat(root_fd, fix_path(entry_path), 0777);
+                err = mkdirat(root_fd, fix_path(host_path), 0777);
+                for (int tries = 0; err < 0 && errno == EEXIST && resources->aliases.case_insensitive && is_new && tries < 64; tries++) {
+                    if (!import_next_alias(root_fd, &resources->aliases, db, insert_alias, entry_path, cand_path, host_path, sizeof(host_path), err_out))
+                        return false;
+                    err = mkdirat(root_fd, fix_path(host_path), 0777);
+                }
                 if (err < 0 && errno != EEXIST)
                     POSIX_ERR();
                 break;
 
             case AE_IFIFO:
                 lock_fchdir(root_fd);
-                err = mkfifo(fix_path(entry_path), 0666);
+                err = mkfifo(fix_path(host_path), 0666);
+                for (int tries = 0; err < 0 && errno == EEXIST && resources->aliases.case_insensitive && is_new && tries < 64; tries++) {
+                    unlock_fchdir();
+                    if (!import_next_alias(root_fd, &resources->aliases, db, insert_alias, entry_path, cand_path, host_path, sizeof(host_path), err_out))
+                        return false;
+                    lock_fchdir(root_fd);
+                    err = mkfifo(fix_path(host_path), 0666);
+                }
                 unlock_fchdir();
                 break;
         }
@@ -335,7 +602,7 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
             times[0].tv_nsec = UTIME_OMIT;
         if (!archive_entry_mtime_is_set(entry))
             times[1].tv_nsec = UTIME_OMIT;
-        err = utimensat(root_fd, fix_path(entry_path), times, 0);
+        err = utimensat(root_fd, fix_path(host_path), times, 0);
         if (err < 0)
             POSIX_ERR();
 
@@ -367,6 +634,9 @@ static bool fakefs_import_contents(const char *archive_path, int archive_fd, con
     FINALIZE(insert_stat);
     FINALIZE(insert_path);
     FINALIZE(insert_hardlink);
+    FINALIZE(select_path);
+    FINALIZE(insert_alias);
+    EXEC("delete from stats where not exists (select 1 from paths where inode = stats.inode)");
     EXEC("commit");
     if (archive_read_close(archive) != ARCHIVE_OK)
         ARCHIVE_ERR(archive);
@@ -384,6 +654,11 @@ static bool fakefs_import_source(const char *archive_path, int archive_fd, const
         sqlite3_close(resources.db);
     }
     if (resources.root_fd >= 0) close(resources.root_fd);
+    for (size_t i = 0; i < resources.aliases.count; i++) {
+        free(resources.aliases.items[i].guest);
+        free(resources.aliases.items[i].host);
+    }
+    free(resources.aliases.items);
     return result;
 }
 

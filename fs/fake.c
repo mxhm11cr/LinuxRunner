@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <limits.h>
 #include <string.h>
+#include <strings.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/file.h>
@@ -294,9 +295,129 @@ static int fakefs_remove_file_caps(struct fd *fd) {
     return fakefs_caps_allowed(fd) ? file_caps_host_remove(fd->real_fd) : _EOPNOTSUPP;
 }
 
+static bool fakefs_host_exists(struct mount *mount, const char *host_path) {
+    struct stat st;
+    return fstatat(mount->root_fd, fix_path(host_path), &st, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+static bool fakefs_build_cand_host_locked(struct fakefs_db *fs, const char *guest_path,
+        char *cand_out, size_t cap) {
+    if (guest_path[0] == '\0') {
+        if (cap > 0) cand_out[0] = '\0';
+        return true;
+    }
+    const char *slash = strrchr(guest_path, '/');
+    if (!slash)
+        return false;
+    size_t parent_len = (size_t) (slash - guest_path);
+    char parent_guest[PATH_MAX];
+    if (parent_len >= sizeof(parent_guest))
+        return false;
+    memcpy(parent_guest, guest_path, parent_len);
+    parent_guest[parent_len] = '\0';
+    char parent_host[PATH_MAX];
+    fakefs_alias_to_host_locked(fs, parent_guest, parent_host, sizeof(parent_host));
+    int n = snprintf(cand_out, cap, "%s%s", parent_host, slash);
+    return n >= 0 && (size_t) n < cap;
+}
+
+static bool fakefs_same_dir_case_match(const char *a, const char *b) {
+    if (!a || !b)
+        return false;
+    const char *sa = strrchr(a, '/');
+    const char *sb = strrchr(b, '/');
+    if (!sa || !sb)
+        return false;
+    size_t da = (size_t) (sa - a);
+    size_t db = (size_t) (sb - b);
+    return da == db && memcmp(a, b, da) == 0 && strcasecmp(sa + 1, sb + 1) == 0;
+}
+
+/* Append `.#ish#<seq>` to `cand` until a host path that doesn't exist is found. */
+static int fakefs_next_alias_host_locked(struct mount *mount, const char *cand,
+        char *host_out, size_t cap) {
+    struct fakefs_db *fs = &mount->fakefs;
+    for (int tries = 0; tries < 65536; tries++) {
+        uint64_t seq = fs->alias_seq++;
+        int n = snprintf(host_out, cap, "%s.#ish#%llu", cand, (unsigned long long) seq);
+        if (n < 0 || (size_t) n >= cap)
+            return _ENAMETOOLONG;
+        if (!fakefs_host_exists(mount, host_out))
+            return 0;
+    }
+    return _EEXIST;
+}
+
+/* Determine host path for creating or renaming-to `guest_path` under fs->lock.
+ * On case-insensitive hosts, appends `.#ish#<seq>` if a different-case sibling
+ * occupies `cand` on disk. */
+static int fakefs_prepare_create_host_locked(struct mount *mount, const char *guest_path,
+        const char *self_src_host, char *cand_out, size_t cand_cap,
+        char *host_out, size_t cap, bool *out_aliased) {
+    struct fakefs_db *fs = &mount->fakefs;
+    *out_aliased = false;
+    if (!fs->case_insensitive) {
+        int n = snprintf(host_out, cap, "%s", guest_path);
+        if (n < 0 || (size_t) n >= cap) return _ENAMETOOLONG;
+        if (cand_out) snprintf(cand_out, cand_cap, "%s", host_out);
+        return 0;
+    }
+
+    char cand[PATH_MAX];
+    if (!fakefs_build_cand_host_locked(fs, guest_path, cand, sizeof(cand)))
+        return _ENAMETOOLONG;
+    if (cand_out) {
+        int cn = snprintf(cand_out, cand_cap, "%s", cand);
+        if (cn < 0 || (size_t) cn >= cand_cap) return _ENAMETOOLONG;
+    }
+
+    if (path_get_inode(fs, guest_path) != 0) {
+        fakefs_alias_to_host_locked(fs, guest_path, host_out, cap);
+        *out_aliased = (strcmp(host_out, cand) != 0);
+        return 0;
+    }
+
+    if (self_src_host && fakefs_same_dir_case_match(self_src_host, cand)) {
+        int n = snprintf(host_out, cap, "%s", cand);
+        return (n >= 0 && (size_t) n < cap) ? 0 : _ENAMETOOLONG;
+    }
+
+    if (!fakefs_host_exists(mount, cand)) {
+        int n = snprintf(host_out, cap, "%s", cand);
+        return (n >= 0 && (size_t) n < cap) ? 0 : _ENAMETOOLONG;
+    }
+
+    int err = fakefs_next_alias_host_locked(mount, cand, host_out, cap);
+    if (err == 0)
+        *out_aliased = true;
+    return err;
+}
+
+static void fakefs_resolve_host_unlocked(struct mount *mount, const char *guest_path,
+        char *host_out, size_t cap, bool *exists_in_db) {
+    struct fakefs_db *fs = &mount->fakefs;
+    if (!fs->case_insensitive) {
+        snprintf(host_out, cap, "%s", guest_path);
+        if (exists_in_db) *exists_in_db = true;
+        return;
+    }
+    db_begin_read(fs);
+    bool exists = path_get_inode(fs, guest_path) != 0;
+    if (exists)
+        fakefs_alias_to_host_locked(fs, guest_path, host_out, cap);
+    else
+        snprintf(host_out, cap, "%s", guest_path);
+    db_commit(fs);
+    if (exists_in_db) *exists_in_db = exists;
+}
+
 static int fakefs_strip_caps_path(struct mount *mount, const char *path) {
     if (is_under_bind_mount(path)) return 0;
-    int fd = openat(mount->root_fd, fix_path(path), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    char host_path[PATH_MAX];
+    bool exists = false;
+    fakefs_resolve_host_unlocked(mount, path, host_path, sizeof(host_path), &exists);
+    if (!exists) return _ENOENT;
+    int fd = openat(mount->root_fd, fix_path(host_path), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return errno_map();
     int err = file_caps_host_remove(fd); close(fd);
     return err == _ENODATA || err == _EOPNOTSUPP ? 0 : err;
@@ -340,6 +461,92 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         }
         fd->real_fd = fd_no;
         fd->dir = NULL;
+    } else if (fs->case_insensitive && !is_under_bind_mount(path)) {
+        char host_path[PATH_MAX];
+        if (flags & O_CREAT_) {
+            db_begin_write(fs);
+            ino_t existing = path_get_inode(fs, path);
+            if (existing != 0 && (flags & O_EXCL_)) {
+                db_rollback(fs);
+                return ERR_PTR(_EEXIST);
+            }
+            if (existing != 0) {
+                fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+                db_commit(fs);
+                fd = realfs.open(mount, host_path, flags, 0666);
+                if (IS_ERR(fd))
+                    return fd;
+                db_begin_read(fs);
+                fd->fake_inode = path_get_inode(fs, path);
+                db_commit(fs);
+            } else {
+                char cand_path[PATH_MAX];
+                bool need_alias = false;
+                int prep_err = fakefs_prepare_create_host_locked(mount, path, NULL,
+                        cand_path, sizeof(cand_path), host_path, sizeof(host_path), &need_alias);
+                if (prep_err < 0) {
+                    db_rollback(fs);
+                    return ERR_PTR(prep_err);
+                }
+                fd = realfs.open(mount, host_path, flags, 0666);
+                for (int tries = 0; IS_ERR(fd) && PTR_ERR(fd) == _EEXIST && tries < 64; tries++) {
+                    prep_err = fakefs_next_alias_host_locked(mount, cand_path, host_path, sizeof(host_path));
+                    if (prep_err < 0) {
+                        db_rollback(fs);
+                        return ERR_PTR(prep_err);
+                    }
+                    need_alias = true;
+                    fd = realfs.open(mount, host_path, flags, 0666);
+                }
+                if (IS_ERR(fd)) {
+                    db_rollback(fs);
+                    return fd;
+                }
+                struct ish_stat ishstat;
+                ishstat.mode = mode | S_IFREG;
+                ishstat.uid = current->euid;
+                ishstat.gid = current->egid;
+                ishstat.rdev = 0;
+                path_create(fs, path, &ishstat);
+                fd->fake_inode = path_get_inode(fs, path);
+                if (need_alias)
+                    fakefs_alias_set_locked(fs, path, host_path);
+                db_commit(fs);
+            }
+            if (fd->fake_inode == 0) {
+                fd_close(fd);
+                return ERR_PTR(_ENOENT);
+            }
+            fd->inode = inode_get(mount, fd->fake_inode);
+            if (fd->inode == NULL) {
+                fd_close(fd);
+                return ERR_PTR(_ENOMEM);
+            }
+            fd->ops = &fakefs_fdops;
+            fd->file_caps_storage = true;
+            return fd;
+        } else {
+            db_begin_read(fs);
+            ino_t existing = path_get_inode(fs, path);
+            if (existing == 0) {
+                db_rollback(fs);
+                return ERR_PTR(_ENOENT);
+            }
+            fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+            db_commit(fs);
+            fd = realfs.open(mount, host_path, flags, 0666);
+            if (IS_ERR(fd))
+                return fd;
+            fd->fake_inode = existing;
+            fd->inode = inode_get(mount, fd->fake_inode);
+            if (fd->inode == NULL) {
+                fd_close(fd);
+                return ERR_PTR(_ENOMEM);
+            }
+            fd->ops = &fakefs_fdops;
+            fd->file_caps_storage = true;
+            return fd;
+        }
     } else {
         fd = realfs.open(mount, path, flags, 0666);
         if (IS_ERR(fd))
@@ -398,9 +605,11 @@ step:
         return ERR_PTR(_ENOENT);
     }
     const char *path = (const char *) sqlite3_column_text(stmt, 0);
-    struct fd *fd = realfs.open(mount, path, O_RDWR_, 0);
+    char host_path[PATH_MAX];
+    fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+    struct fd *fd = realfs.open(mount, host_path, O_RDWR_, 0);
     if (PTR_ERR(fd) == _EISDIR)
-        fd = realfs.open(mount, path, O_RDONLY_, 0);
+        fd = realfs.open(mount, host_path, O_RDONLY_, 0);
     if (PTR_ERR(fd) == _ENOENT)
         goto step;
     if (IS_ERR(fd)) { db_reset(fs, stmt); db_commit(fs); return fd; }
@@ -417,12 +626,43 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     if (is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);
-    int err = realfs.link(mount, src, dst);
+    char host_src[PATH_MAX], host_dst[PATH_MAX], cand_dst[PATH_MAX];
+    bool need_alias = false;
+    bool ci = fs->case_insensitive && !is_under_bind_mount(src) && !is_under_bind_mount(dst);
+    if (ci) {
+        if (path_get_inode(fs, src) == 0) {
+            db_rollback(fs);
+            return _ENOENT;
+        }
+        if (path_get_inode(fs, dst) != 0) {
+            db_rollback(fs);
+            return _EEXIST;
+        }
+        fakefs_alias_to_host_locked(fs, src, host_src, sizeof(host_src));
+        int prep_err = fakefs_prepare_create_host_locked(mount, dst, NULL,
+                cand_dst, sizeof(cand_dst), host_dst, sizeof(host_dst), &need_alias);
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+    } else {
+        snprintf(host_src, sizeof(host_src), "%s", src);
+        snprintf(host_dst, sizeof(host_dst), "%s", dst);
+    }
+    int err = realfs.link(mount, host_src, host_dst);
+    for (int tries = 0; err == _EEXIST && ci && tries < 64; tries++) {
+        int prep_err = fakefs_next_alias_host_locked(mount, cand_dst, host_dst, sizeof(host_dst));
+        if (prep_err < 0) { err = prep_err; break; }
+        need_alias = true;
+        err = realfs.link(mount, host_src, host_dst);
+    }
     if (err < 0) {
         db_rollback(fs);
         return err;
     }
     path_link(fs, src, dst);
+    if (need_alias)
+        fakefs_alias_set_locked(fs, dst, host_dst);
     db_commit(fs);
     return 0;
 }
@@ -435,12 +675,23 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
     db_begin_write(fs);
-    int err = realfs.unlink(mount, path);
+    char host_path[PATH_MAX];
+    if (fs->case_insensitive && !is_under_bind_mount(path)) {
+        if (path_get_inode(fs, path) == 0) {
+            db_rollback(fs);
+            return _ENOENT;
+        }
+        fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+    } else {
+        snprintf(host_path, sizeof(host_path), "%s", path);
+    }
+    int err = realfs.unlink(mount, host_path);
     if (err < 0) {
         db_rollback(fs);
         return err;
     }
     ino_t ino = path_unlink(fs, path);
+    fakefs_alias_del_locked(fs, path);
     db_commit(fs);
     inode_check_orphaned(mount, ino);
     return 0;
@@ -454,12 +705,23 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
     db_begin_write(fs);
-    int err = realfs.rmdir(mount, path);
+    char host_path[PATH_MAX];
+    if (fs->case_insensitive && !is_under_bind_mount(path)) {
+        if (path_get_inode(fs, path) == 0) {
+            db_rollback(fs);
+            return _ENOENT;
+        }
+        fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+    } else {
+        snprintf(host_path, sizeof(host_path), "%s", path);
+    }
+    int err = realfs.rmdir(mount, host_path);
     if (err < 0) {
         db_rollback(fs);
         return err;
     }
     ino_t ino = path_unlink(fs, path);
+    fakefs_alias_del_locked(fs, path);
     db_commit(fs);
     inode_check_orphaned(mount, ino);
     return 0;
@@ -470,13 +732,39 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);
+    char host_src[PATH_MAX], host_dst[PATH_MAX], cand_dst[PATH_MAX];
+    bool dst_aliased = false;
+    bool ci = fs->case_insensitive && !is_under_bind_mount(src) && !is_under_bind_mount(dst);
+    if (ci) {
+        if (path_get_inode(fs, src) == 0) {
+            db_rollback(fs);
+            return _ENOENT;
+        }
+        fakefs_alias_to_host_locked(fs, src, host_src, sizeof(host_src));
+        int prep_err = fakefs_prepare_create_host_locked(mount, dst, host_src,
+                cand_dst, sizeof(cand_dst), host_dst, sizeof(host_dst), &dst_aliased);
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+    } else {
+        snprintf(host_src, sizeof(host_src), "%s", src);
+        snprintf(host_dst, sizeof(host_dst), "%s", dst);
+    }
     ino_t replaced = path_get_inode(fs, dst);
-    path_rename(fs, src, dst);
-    int err = realfs.rename(mount, src, dst);
+    int err = realfs.rename(mount, host_src, host_dst);
+    for (int tries = 0; err == _EEXIST && ci && replaced == 0 && tries < 64; tries++) {
+        int prep_err = fakefs_next_alias_host_locked(mount, cand_dst, host_dst, sizeof(host_dst));
+        if (prep_err < 0) { err = prep_err; break; }
+        dst_aliased = true;
+        err = realfs.rename(mount, host_src, host_dst);
+    }
     if (err < 0) {
         db_rollback(fs);
         return err;
     }
+    path_rename(fs, src, dst);
+    fakefs_alias_rename_locked(fs, src, dst, host_src, host_dst, dst_aliased);
     db_commit(fs);
     if (replaced != 0)
         inode_check_orphaned(mount, replaced);
@@ -488,8 +776,34 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     if (is_under_readonly_bind_mount(link))
         return _EROFS;
     db_begin_write(fs);
+    char host_link[PATH_MAX], cand_link[PATH_MAX];
+    bool need_alias = false;
+    bool ci = fs->case_insensitive && !is_under_bind_mount(link);
+    if (ci) {
+        if (path_get_inode(fs, link) != 0) {
+            db_rollback(fs);
+            return _EEXIST;
+        }
+        int prep_err = fakefs_prepare_create_host_locked(mount, link, NULL,
+                cand_link, sizeof(cand_link), host_link, sizeof(host_link), &need_alias);
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+    } else {
+        snprintf(host_link, sizeof(host_link), "%s", link);
+    }
     // create a file containing the target
-    int fd = openat(mount->root_fd, fix_path(link), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    int fd = openat(mount->root_fd, fix_path(host_link), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    for (int tries = 0; fd < 0 && errno == EEXIST && ci && tries < 64; tries++) {
+        int prep_err = fakefs_next_alias_host_locked(mount, cand_link, host_link, sizeof(host_link));
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+        need_alias = true;
+        fd = openat(mount->root_fd, fix_path(host_link), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    }
     if (fd < 0) {
         db_rollback(fs);
         return errno_map();
@@ -498,7 +812,7 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     close(fd);
     if (res < 0) {
         int saved_errno = errno;
-        unlinkat(mount->root_fd, fix_path(link), 0);
+        unlinkat(mount->root_fd, fix_path(host_link), 0);
         db_rollback(fs);
         errno = saved_errno;
         return errno_map();
@@ -511,6 +825,8 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     ishstat.gid = current->egid;
     ishstat.rdev = 0;
     path_create(fs, link, &ishstat);
+    if (need_alias)
+        fakefs_alias_set_locked(fs, link, host_link);
     db_commit(fs);
     return 0;
 }
@@ -524,11 +840,36 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
         real_mode |= S_IFREG;
     else
         real_mode |= mode & S_IFMT;
-    int err = realfs.mknod(mount, path, real_mode, 0);
-    if (err < 0 && err != _EEXIST) {
+    db_begin_write(fs);
+    char host_path[PATH_MAX], cand_path[PATH_MAX];
+    bool need_alias = false;
+    ino_t inode = path_get_inode(fs, path);
+    bool ci = fs->case_insensitive && !is_under_bind_mount(path);
+    if (ci) {
+        if (inode != 0) {
+            db_rollback(fs);
+            return _EEXIST;
+        }
+        int prep_err = fakefs_prepare_create_host_locked(mount, path, NULL,
+                cand_path, sizeof(cand_path), host_path, sizeof(host_path), &need_alias);
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+    } else {
+        snprintf(host_path, sizeof(host_path), "%s", path);
+    }
+    int err = realfs.mknod(mount, host_path, real_mode, 0);
+    for (int tries = 0; err == _EEXIST && ci && tries < 64; tries++) {
+        int prep_err = fakefs_next_alias_host_locked(mount, cand_path, host_path, sizeof(host_path));
+        if (prep_err < 0) { err = prep_err; break; }
+        need_alias = true;
+        err = realfs.mknod(mount, host_path, real_mode, 0);
+    }
+    if (err < 0 && (ci || err != _EEXIST)) {
+        db_rollback(fs);
         return err;
     }
-    db_begin_write(fs);
     struct ish_stat stat;
     stat.mode = mode;
     stat.uid = current->euid;
@@ -536,9 +877,10 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
-    ino_t inode = path_get_inode(fs, path);
     if (inode == 0) {
         path_create(fs, path, &stat);
+        if (need_alias)
+            fakefs_alias_set_locked(fs, path, host_path);
     } else {
         inode_write_stat(fs, inode, &stat);
     }
@@ -596,7 +938,9 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         fake_stat->ctime = platform_stat_ctime_sec(&real_stat);
         err = 0;
     } else {
-        err = realfs.stat(mount, path, fake_stat);
+        char host_path[PATH_MAX];
+        fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+        err = realfs.stat(mount, host_path, fake_stat);
     }
     db_commit(fs);
     if (err < 0)
@@ -649,8 +993,17 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
-    if (attr.type == attr_size)
+    if (attr.type == attr_size) {
+        if (fs->case_insensitive && !is_under_bind_mount(path)) {
+            char host_path[PATH_MAX];
+            bool exists = false;
+            fakefs_resolve_host_unlocked(mount, path, host_path, sizeof(host_path), &exists);
+            if (!exists)
+                return _ENOENT;
+            return realfs.setattr(mount, host_path, attr);
+        }
         return realfs.setattr(mount, path, attr);
+    }
     if (attr.type == attr_uid || attr.type == attr_gid) {
         int err = fakefs_strip_caps_path(mount, path); if (err) return err;
     }
@@ -700,7 +1053,30 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     db_begin_write(fs);
-    int err = realfs.mkdir(mount, path, 0777);
+    char host_path[PATH_MAX], cand_path[PATH_MAX];
+    bool need_alias = false;
+    bool ci = fs->case_insensitive && !is_under_bind_mount(path);
+    if (ci) {
+        if (path_get_inode(fs, path) != 0) {
+            db_rollback(fs);
+            return _EEXIST;
+        }
+        int prep_err = fakefs_prepare_create_host_locked(mount, path, NULL,
+                cand_path, sizeof(cand_path), host_path, sizeof(host_path), &need_alias);
+        if (prep_err < 0) {
+            db_rollback(fs);
+            return prep_err;
+        }
+    } else {
+        snprintf(host_path, sizeof(host_path), "%s", path);
+    }
+    int err = realfs.mkdir(mount, host_path, 0777);
+    for (int tries = 0; err == _EEXIST && ci && tries < 64; tries++) {
+        int prep_err = fakefs_next_alias_host_locked(mount, cand_path, host_path, sizeof(host_path));
+        if (prep_err < 0) { err = prep_err; break; }
+        need_alias = true;
+        err = realfs.mkdir(mount, host_path, 0777);
+    }
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -711,6 +1087,8 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     ishstat.gid = current->egid;
     ishstat.rdev = 0;
     path_create(fs, path, &ishstat);
+    if (need_alias)
+        fakefs_alias_set_locked(fs, path, host_path);
     db_commit(fs);
     return 0;
 }
@@ -739,9 +1117,11 @@ static ssize_t fakefs_readlink(struct mount *mount, const char *path, char *buf,
         db_rollback(fs);
         return _EINVAL;
     }
-    ssize_t err = realfs.readlink(mount, path, buf, bufsize);
+    char host_path[PATH_MAX];
+    fakefs_alias_to_host_locked(fs, path, host_path, sizeof(host_path));
+    ssize_t err = realfs.readlink(mount, host_path, buf, bufsize);
     if (err == _EINVAL)
-        err = file_readlink(mount, path, buf, bufsize);
+        err = file_readlink(mount, host_path, buf, bufsize);
     db_commit(fs);
     return err;
 }
@@ -762,6 +1142,7 @@ retry:
     if (strstr(entry_path, "minis") != NULL || strstr(entry_path, "Library/MinisChat") != NULL)
         fprintf(stderr, "fakefs_readdir: getpath=\"%s\" entry=\"%s\"\n", entry_path, entry->name);
 
+    bool is_dot_or_dotdot = (strcmp(entry->name, ".") == 0 || strcmp(entry->name, "..") == 0);
     if (strcmp(entry->name, "..") == 0) {
         if (strcmp(entry_path, "") != 0) {
             *strrchr(entry_path, '/') = '\0';
@@ -774,6 +1155,16 @@ retry:
 
     struct fakefs_db *fs = &fd->mount->fakefs;
     db_begin_read(fs);
+    if (fs->case_insensitive) {
+        char guest_path[MAX_PATH + 1];
+        if (fakefs_alias_from_host_locked(fs, entry_path, guest_path, sizeof(guest_path))) {
+            snprintf(entry_path, sizeof(entry_path), "%s", guest_path);
+            if (!is_dot_or_dotdot) {
+                const char *base = strrchr(guest_path, '/');
+                snprintf(entry->name, sizeof(entry->name), "%s", base ? base + 1 : guest_path);
+            }
+        }
+    }
     struct ish_stat entry_stat;
     if (path_read_stat(fs, entry_path, &entry_stat, &entry->inode)) {
         // Host symlinks are regular payload files in fakefs. d_type must
@@ -1145,6 +1536,36 @@ static void fakefs_inode_orphaned(struct mount *mount, ino_t inode) {
     db_commit(fs);
 }
 
+static int fakefs_getpath(struct fd *fd, char *buf) {
+    int err = realfs_getpath(fd, buf);
+    if (err < 0)
+        return err;
+    struct fakefs_db *fs = &fd->mount->fakefs;
+    if (fs->case_insensitive) {
+        char guest_path[MAX_PATH + 1];
+        db_begin_read(fs);
+        bool aliased = fakefs_alias_from_host_locked(fs, buf, guest_path, sizeof(guest_path));
+        db_commit(fs);
+        if (aliased)
+            memcpy(buf, guest_path, strlen(guest_path) + 1);
+    }
+    return err;
+}
+
+static int fakefs_utime(struct mount *mount, const char *path,
+        struct timespec atime, struct timespec mtime, bool follow_links) {
+    struct fakefs_db *fs = &mount->fakefs;
+    if (fs->case_insensitive && !is_under_bind_mount(path)) {
+        char host_path[PATH_MAX];
+        bool exists = false;
+        fakefs_resolve_host_unlocked(mount, path, host_path, sizeof(host_path), &exists);
+        if (!exists)
+            return _ENOENT;
+        return realfs_utime(mount, host_path, atime, mtime, follow_links);
+    }
+    return realfs_utime(mount, path, atime, mtime, follow_links);
+}
+
 const struct fs_ops fakefs = {
     .get_file_caps = fakefs_get_file_caps,
     .set_file_caps = fakefs_set_file_caps,
@@ -1167,8 +1588,8 @@ const struct fs_ops fakefs = {
     .flock = realfs_flock,
     .setattr = fakefs_setattr,
     .fsetattr = fakefs_fsetattr,
-    .getpath = realfs_getpath,
-    .utime = realfs_utime,
+    .getpath = fakefs_getpath,
+    .utime = fakefs_utime,
     .futime = realfs_futime,
 
     .mkdir = fakefs_mkdir,

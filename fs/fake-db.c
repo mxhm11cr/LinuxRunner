@@ -401,7 +401,10 @@ static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
     sqlite3_mutex_leave(fs->lock);
 }
 void db_commit(struct fakefs_db *fs) { db_end(fs, fs->stmt.commit); }
-void db_rollback(struct fakefs_db *fs) { db_end(fs, fs->stmt.rollback); }
+void db_rollback(struct fakefs_db *fs) {
+    fs->alias_gen = 0;
+    db_end(fs, fs->stmt.rollback);
+}
 
 static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
     sqlite3_bind_blob(stmt, i, path, strlen(path), SQLITE_TRANSIENT);
@@ -551,10 +554,181 @@ static void sqlite_func_change_prefix(sqlite3_context *context, int argc, sqlite
     sqlite3_result_blob(context, out_blob, out_size, sqlite3_free);
 }
 
+struct fakefs_case_alias {
+    char *guest;
+    size_t guest_len;
+    char *host;
+    size_t host_len;
+};
+
+static void alias_cache_clear(struct fakefs_db *fs) {
+    for (size_t i = 0; i < fs->alias_count; i++) {
+        free(fs->aliases[i].guest);
+        free(fs->aliases[i].host);
+    }
+    free(fs->aliases);
+    fs->aliases = NULL;
+    fs->alias_count = 0;
+}
+
+static char *dup_blob(sqlite3_stmt *stmt, int col, size_t *out_len) {
+    const void *p = sqlite3_column_blob(stmt, col);
+    int len = sqlite3_column_bytes(stmt, col);
+    if (len < 0) len = 0;
+    char *s = malloc((size_t) len + 1);
+    if (!s) die("out of memory");
+    if (len > 0 && p) memcpy(s, p, (size_t) len);
+    s[len] = '\0';
+    *out_len = (size_t) len;
+    return s;
+}
+
+static void alias_sync_locked(struct fakefs_db *fs) {
+    if (!fs->case_insensitive || fs->alias_gen == fs->generation)
+        return;
+    alias_cache_clear(fs);
+    size_t cap = 0;
+    while (db_exec(fs, fs->stmt.alias_load)) {
+        if (fs->alias_count == cap) {
+            cap = cap ? cap * 2 : 16;
+            struct fakefs_case_alias *next = realloc(fs->aliases, cap * sizeof(*next));
+            if (!next) die("out of memory");
+            fs->aliases = next;
+        }
+        struct fakefs_case_alias *e = &fs->aliases[fs->alias_count++];
+        e->guest = dup_blob(fs->stmt.alias_load, 0, &e->guest_len);
+        e->host = dup_blob(fs->stmt.alias_load, 1, &e->host_len);
+    }
+    db_reset(fs, fs->stmt.alias_load);
+    fs->alias_gen = fs->generation;
+}
+
+static bool alias_rewrite_prefix(const char *path, size_t path_len,
+        size_t from_len, const char *to, size_t to_len,
+        char *out, size_t cap) {
+    size_t tail_len = path_len - from_len;
+    size_t total = to_len + tail_len + 1;
+    if (total > cap)
+        return false;
+    memcpy(out, to, to_len);
+    memcpy(out + to_len, path + from_len, tail_len + 1);
+    return true;
+}
+
+bool fakefs_alias_to_host_locked(struct fakefs_db *fs, const char *guest_path, char *host_out, size_t cap) {
+    size_t guest_len = strlen(guest_path);
+    if (fs->case_insensitive) {
+        alias_sync_locked(fs);
+        const struct fakefs_case_alias *best = NULL;
+        for (size_t i = 0; i < fs->alias_count; i++) {
+            const struct fakefs_case_alias *a = &fs->aliases[i];
+            if (a->guest_len == 0 || a->guest_len > guest_len)
+                continue;
+            if (memcmp(guest_path, a->guest, a->guest_len) != 0)
+                continue;
+            if (guest_path[a->guest_len] != '\0' && guest_path[a->guest_len] != '/')
+                continue;
+            if (!best || a->guest_len > best->guest_len)
+                best = a;
+        }
+        if (best && alias_rewrite_prefix(guest_path, guest_len,
+                best->guest_len, best->host, best->host_len, host_out, cap))
+            return true;
+    }
+    if (guest_len + 1 <= cap)
+        memcpy(host_out, guest_path, guest_len + 1);
+    else if (cap > 0)
+        host_out[0] = '\0';
+    return false;
+}
+
+bool fakefs_alias_from_host_locked(struct fakefs_db *fs, const char *host_path, char *guest_out, size_t cap) {
+    size_t host_len = strlen(host_path);
+    if (fs->case_insensitive) {
+        alias_sync_locked(fs);
+        const struct fakefs_case_alias *best = NULL;
+        for (size_t i = 0; i < fs->alias_count; i++) {
+            const struct fakefs_case_alias *a = &fs->aliases[i];
+            if (a->host_len == 0 || a->host_len > host_len)
+                continue;
+            if (memcmp(host_path, a->host, a->host_len) != 0)
+                continue;
+            if (host_path[a->host_len] != '\0' && host_path[a->host_len] != '/')
+                continue;
+            if (!best || a->host_len > best->host_len)
+                best = a;
+        }
+        if (best && alias_rewrite_prefix(host_path, host_len,
+                best->host_len, best->guest, best->guest_len, guest_out, cap))
+            return true;
+    }
+    if (host_len + 1 <= cap)
+        memcpy(guest_out, host_path, host_len + 1);
+    else if (cap > 0)
+        guest_out[0] = '\0';
+    return false;
+}
+
+void fakefs_alias_set_locked(struct fakefs_db *fs, const char *guest_path, const char *host_path) {
+    if (!fs->case_insensitive)
+        return;
+    bind_path(fs->stmt.alias_set, 1, guest_path);
+    bind_path(fs->stmt.alias_set, 2, host_path);
+    db_exec_reset(fs, fs->stmt.alias_set);
+    fs->alias_gen = 0;
+}
+
+void fakefs_alias_del_locked(struct fakefs_db *fs, const char *guest_path) {
+    if (!fs->case_insensitive)
+        return;
+    bind_path(fs->stmt.alias_del, 1, guest_path);
+    db_exec_reset(fs, fs->stmt.alias_del);
+    fs->alias_gen = 0;
+}
+
+static void bind_prefix_range(sqlite3_stmt *stmt, int idx_slash, int idx_zero, const char *prefix, size_t len) {
+    char buf[len + 1];
+    memcpy(buf, prefix, len);
+    buf[len] = '/';
+    sqlite3_bind_blob(stmt, idx_slash, buf, len + 1, SQLITE_TRANSIENT);
+    buf[len] = '0';
+    sqlite3_bind_blob(stmt, idx_zero, buf, len + 1, SQLITE_TRANSIENT);
+}
+
+void fakefs_alias_rename_locked(struct fakefs_db *fs, const char *guest_src, const char *guest_dst,
+        const char *host_src, const char *host_dst, bool dst_is_aliased) {
+    if (!fs->case_insensitive)
+        return;
+    if (strcmp(guest_src, guest_dst) == 0 && strcmp(host_src, host_dst) == 0)
+        return;
+    size_t guest_src_len = strlen(guest_src);
+    size_t guest_dst_len = strlen(guest_dst);
+    size_t host_src_len = strlen(host_src);
+    if (guest_dst_len > 0) {
+        bind_prefix_range(fs->stmt.alias_del_subtree, 1, 2, guest_dst, guest_dst_len);
+        bind_path(fs->stmt.alias_del_subtree, 3, guest_dst);
+        db_exec_reset(fs, fs->stmt.alias_del_subtree);
+    }
+    if (guest_src_len > 0 && host_src_len > 0) {
+        sqlite3_bind_int64(fs->stmt.alias_rename, 1, guest_src_len);
+        bind_path(fs->stmt.alias_rename, 2, guest_dst);
+        sqlite3_bind_int64(fs->stmt.alias_rename, 3, host_src_len);
+        bind_path(fs->stmt.alias_rename, 4, host_dst);
+        bind_prefix_range(fs->stmt.alias_rename, 5, 6, guest_src, guest_src_len);
+        bind_prefix_range(fs->stmt.alias_rename, 7, 8, host_src, host_src_len);
+        db_exec_reset(fs, fs->stmt.alias_rename);
+        fakefs_alias_del_locked(fs, guest_src);
+    }
+    if (dst_is_aliased)
+        fakefs_alias_set_locked(fs, guest_dst, host_dst);
+    fs->alias_gen = 0;
+}
+
 extern int fakefs_rebuild(struct fakefs_db *fs, int root_fd);
 extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
+    memset(&fs->stmt, 0, sizeof(fs->stmt));
     fs->read_pending = fs->in_txn = false;
     // Group-commit state is read by the first db_begin_*: start with no batch.
     fs->batching = fs->batch_open = fs->op_write = false;
@@ -563,6 +737,15 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->generation = 1;
     fs->path_cache = NULL; fs->inode_cache = NULL;
     fs->cache_hits = fs->cache_misses = 0;
+    fs->aliases = NULL;
+    fs->alias_count = 0;
+    fs->alias_gen = 0;
+    fs->alias_seq = 1;
+#ifdef _PC_CASE_SENSITIVE
+    fs->case_insensitive = (root_fd >= 0 && fpathconf(root_fd, _PC_CASE_SENSITIVE) == 0);
+#else
+    fs->case_insensitive = false;
+#endif
     fs->db_path = strdup(db_path);
     fs->db_fd = fs->wal_fd = -1;   // opened only if the WAL index is unavailable
     memset(&fs->file_token, 0, sizeof(fs->file_token));
@@ -661,6 +844,9 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     if (db_exec_oneshot(fs, "delete from stats where not exists (select 1 from paths where inode = stats.inode)") != SQLITE_OK)
         goto init_fail;
 
+    if (db_exec_oneshot(fs, "create table if not exists case_aliases (guest_path blob primary key, host_path blob unique)") != SQLITE_OK)
+        goto init_fail;
+
     fs->lock = sqlite3_mutex_alloc(SQLITE_MUTEX_FAST);
     // [T-fakefs-db-init-no-die] Each cached statement must prepare successfully;
     // a NULL would crash later at runtime. On any failure, fail the mount.
@@ -686,6 +872,14 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
             "where (path >= ? and path < ?) or path = ?");
     PREPARE_OR_FAIL(path_from_inode, "select path from paths where inode = ?");
     PREPARE_OR_FAIL(try_cleanup_inode, "delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)");
+    PREPARE_OR_FAIL(alias_load, "select guest_path, host_path from case_aliases");
+    PREPARE_OR_FAIL(alias_set, "insert or replace into case_aliases (guest_path, host_path) values (?, ?)");
+    PREPARE_OR_FAIL(alias_del, "delete from case_aliases where guest_path = ?");
+    PREPARE_OR_FAIL(alias_del_subtree, "delete from case_aliases where (guest_path >= ? and guest_path < ?) or guest_path = ?");
+    PREPARE_OR_FAIL(alias_rename, "update or replace case_aliases "
+            "set guest_path = change_prefix(guest_path, ?, ?), "
+            "host_path = change_prefix(host_path, ?, ?) "
+            "where (guest_path >= ? and guest_path < ?) and (host_path >= ? and host_path < ?)");
 #undef PREPARE_OR_FAIL
     return 0;
 
@@ -704,6 +898,7 @@ init_fail:
 int fake_db_deinit(struct fakefs_db *fs) {
     free(fs->path_cache); fs->path_cache = NULL;
     free(fs->inode_cache); fs->inode_cache = NULL;
+    alias_cache_clear(fs);
     if (fs->db_fd >= 0) close(fs->db_fd);
     if (fs->wal_fd >= 0) close(fs->wal_fd);
     fs->db_fd = fs->wal_fd = -1;
@@ -727,6 +922,11 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_rename);
         sqlite3_finalize(fs->stmt.path_from_inode);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);
+        sqlite3_finalize(fs->stmt.alias_load);
+        sqlite3_finalize(fs->stmt.alias_set);
+        sqlite3_finalize(fs->stmt.alias_del);
+        sqlite3_finalize(fs->stmt.alias_del_subtree);
+        sqlite3_finalize(fs->stmt.alias_rename);
         return sqlite3_close(fs->db);
     }
     return SQLITE_OK;

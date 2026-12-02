@@ -27,6 +27,10 @@ struct lr_virgl_backend {
                     uint32_t layer_stride, const struct lr_virgl_box *box, uint64_t offset);
     // Host GPU texture backing a resource (presentation); 0 if none.
     uint32_t (*resource_texture)(uint32_t handle, uint32_t *width, uint32_t *height);
+    // Zero-copy Metal texture backing a resource (CFRetained id<MTLTexture>); caller must CFRelease.
+    void *(*resource_metal_texture)(uint32_t handle, uint32_t *width, uint32_t *height, uint32_t *flags);
+    // Optional completion notification invoked when a virgl KMS scanout updates.
+    void (*on_scanout)(uint32_t handle, uint32_t width, uint32_t height, uint64_t sequence);
 };
 
 // Installed once by the host driver before guests run; NULL keeps the virtio-gpu node absent.

@@ -33,6 +33,10 @@ extern GLboolean LinuxRunnerANGLESetSamplerZeroBorder(GLuint sampler, GLenum pna
 void lr_vrend_set_zero_border_sampler(GLboolean (*operation)(GLuint, GLenum));
 #endif
 
+#ifdef LINUXRUNNER_ANGLE_METAL_SCANOUT
+extern void *LinuxRunnerANGLEGetMetalTexture(GLuint tex_id);
+#endif
+
 // virglrenderer's public header declares the transfer box opaquely; this is
 // its layout (src/virgl_hw.h), part of the transfer ABI.
 struct virgl_box { uint32_t x, y, z, w, h, d; };
@@ -262,10 +266,56 @@ static uint32_t resource_texture(uint32_t handle, uint32_t *width, uint32_t *hei
     struct op o = {.a = handle, .outp = width, .outq = height}; on_gpu(do_texture, &o); return (uint32_t) o.result;
 }
 
+static void do_metal_texture(void *p) {
+    struct op *o = p; struct virgl_renderer_resource_info info;
+    if (virgl_renderer_resource_get_info((int) o->a, &info)) { o->out = NULL; return; }
+    *o->outp = info.width; *o->outq = info.height; o->b = info.flags;
+    if (!info.tex_id) { o->out = NULL; return; }
+#ifdef LINUXRUNNER_ANGLE_METAL_SCANOUT
+    finish();
+    glFinish();
+    o->out = LinuxRunnerANGLEGetMetalTexture(info.tex_id);
+#else
+    o->out = NULL;
+#endif
+}
+static void *resource_metal_texture(uint32_t handle, uint32_t *width, uint32_t *height, uint32_t *flags) {
+    uint32_t w = 0, h = 0;
+    struct op o = {.a = handle, .outp = &w, .outq = &h};
+    on_gpu(do_metal_texture, &o);
+    if (width) *width = w;
+    if (height) *height = h;
+    if (flags) *flags = o.b;
+    return o.out;
+}
+
+static pthread_mutex_t scanout_cb_lock = PTHREAD_MUTEX_INITIALIZER;
+static void (*scanout_cb)(uint32_t handle, uint32_t width, uint32_t height, uint64_t sequence, void *ctx);
+static void *scanout_cb_ctx;
+
+void lr_virgl_host_set_scanout_callback(void (*cb)(uint32_t, uint32_t, uint32_t, uint64_t, void *), void *ctx) {
+    pthread_mutex_lock(&scanout_cb_lock);
+    scanout_cb = cb;
+    scanout_cb_ctx = ctx;
+    pthread_mutex_unlock(&scanout_cb_lock);
+}
+
+static void on_scanout(uint32_t handle, uint32_t width, uint32_t height, uint64_t sequence) {
+    pthread_mutex_lock(&scanout_cb_lock);
+    void (*cb)(uint32_t, uint32_t, uint32_t, uint64_t, void *) = scanout_cb;
+    void *ctx = scanout_cb_ctx;
+    pthread_mutex_unlock(&scanout_cb_lock);
+    if (cb) cb(handle, width, height, sequence, ctx);
+}
+
 static const struct lr_virgl_backend backend = {
     .get_caps = get_caps, .context_create = context_create, .context_destroy = context_destroy,
     .resource_create = resource_create, .resource_unref = resource_unref, .context_attach = context_attach,
     .submit = submit, .transfer = transfer, .resource_texture = resource_texture,
+#ifdef LINUXRUNNER_ANGLE_METAL_SCANOUT
+    .resource_metal_texture = resource_metal_texture,
+#endif
+    .on_scanout = on_scanout,
 };
 
 // Starts the GPU thread; returns the backend once ANGLE and virglrenderer are up, NULL otherwise.

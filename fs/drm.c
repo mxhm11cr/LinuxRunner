@@ -49,6 +49,7 @@
 #define DRM_MODE_ADDFB_ 0xc01c64aeU
 #define DRM_MODE_RMFB_ 0xc00464afU
 #define DRM_MODE_PAGE_FLIP_ 0xc01864b0U
+#define DRM_MODE_DIRTYFB_ 0xc01864b1U
 #define DRM_MODE_GETPLANERESOURCES_ 0xc01064b5U
 #define DRM_MODE_GETPLANE_ 0xc02064b6U
 #define DRM_MODE_SETPLANE_ 0xc03064b7U
@@ -162,6 +163,8 @@ static atomic_ullong next_map = 1;
 
 static const struct lr_virgl_backend *virgl;
 void lr_virgl_install(const struct lr_virgl_backend *backend) { virgl = backend; }
+static atomic_ullong virgl_scanout_seq;
+static atomic_bool virgl_scanout_on;
 static lock_t virgl_lock = LOCK_INITIALIZER;   // virgl_buffers
 static struct buffer *virgl_buffers;
 static atomic_uint next_virgl_ctx = 1, next_virgl_res = 1;
@@ -552,6 +555,8 @@ static void fill_crtc(struct mode_crtc *c) {
 // everything after it read the finished frame. The owning file's context is
 // taken under kms.lock (drm_close drops a file's framebuffers under it).
 static void scanout_sync(uint32_t fb_id) {
+    if (virgl && virgl->resource_metal_texture && !getenv("LR_FORCE_SHM_SCANOUT"))
+        return;
     lock(&kms.lock);
     struct framebuffer *fb = fb_lookup(fb_id);
     struct framebuffer copy = fb && fb->buffer->res_id ? *fb : (struct framebuffer) {0};
@@ -566,6 +571,63 @@ static void scanout_sync(uint32_t fb_id) {
     if (err && atomic_fetch_add(&reported, 1) < 8)
         fprintf(stderr, "VIRGL_SCANOUT: readback of resource %u (%ux%u pitch %u) failed: %d\n", copy.buffer->res_id, copy.width, copy.height, copy.pitch, err);
     buffer_put(copy.buffer);
+}
+
+static void notify_virgl_scanout(void) {
+    uint32_t res_id = 0, w = 0, h = 0;
+    uint64_t seq = 0;
+    lock(&kms.lock);
+    uint32_t id = kms.scanout;
+    struct framebuffer *fb = fb_lookup(id);
+    if (!fb && id >= FB_BASE && id < FB_BASE + MAX_FBS && kms.fbs[id - FB_BASE].buffer)
+        fb = &kms.fbs[id - FB_BASE];
+    if (fb && fb->buffer && fb->buffer->res_id) {
+        res_id = fb->buffer->res_id;
+        w = fb->width;
+        h = fb->height;
+        atomic_store_explicit(&virgl_scanout_on, true, memory_order_release);
+        seq = atomic_fetch_add_explicit(&virgl_scanout_seq, 1, memory_order_acq_rel) + 1;
+    } else {
+        atomic_store_explicit(&virgl_scanout_on, false, memory_order_release);
+    }
+    unlock(&kms.lock);
+    if (res_id && virgl && virgl->on_scanout)
+        virgl->on_scanout(res_id, w, h, seq);
+}
+
+bool drm_virgl_scanout_active(void) {
+    return virgl && virgl->resource_metal_texture &&
+           atomic_load_explicit(&virgl_scanout_on, memory_order_acquire);
+}
+
+void *drm_copy_virgl_scanout_metal_texture(uint64_t *seq_inout, uint32_t *width_out, uint32_t *height_out, uint32_t *flags_out) {
+    if (!virgl || !virgl->resource_metal_texture)
+        return NULL;
+    uint64_t cur = atomic_load_explicit(&virgl_scanout_seq, memory_order_acquire);
+    if (!cur || (seq_inout && cur == *seq_inout))
+        return NULL;
+    lock(&kms.lock);
+    uint32_t id = kms.scanout;
+    struct framebuffer *fb = fb_lookup(id);
+    if (!fb && id >= FB_BASE && id < FB_BASE + MAX_FBS && kms.fbs[id - FB_BASE].buffer)
+        fb = &kms.fbs[id - FB_BASE];
+    struct buffer *b = (fb && fb->buffer && fb->buffer->res_id) ? fb->buffer : NULL;
+    uint32_t res_id = b ? b->res_id : 0;
+    uint32_t w = fb ? fb->width : 0, h = fb ? fb->height : 0;
+    if (b) atomic_fetch_add(&b->refs, 1);
+    unlock(&kms.lock);
+    if (!b)
+        return NULL;
+    uint32_t tw = 0, th = 0, flags = 0;
+    void *tex = virgl->resource_metal_texture(res_id, &tw, &th, &flags);
+    buffer_put(b);
+    if (tex) {
+        if (seq_inout) *seq_inout = cur;
+        if (width_out) *width_out = w ? w : tw;
+        if (height_out) *height_out = h ? h : th;
+        if (flags_out) *flags_out = flags;
+    }
+    return tex;
 }
 
 static int set_crtc(struct mode_crtc *c) {
@@ -590,6 +652,7 @@ static int set_crtc(struct mode_crtc *c) {
     struct buffer *dropped = drop_closed_scanout(previous);
     unlock(&kms.lock);
     if (dropped) buffer_put(dropped);
+    if (!err) notify_virgl_scanout();
     return err;
 }
 
@@ -632,6 +695,7 @@ static int page_flip(struct fd *fd, struct drm_file *f, struct page_flip *p) {
     struct buffer *dropped = drop_closed_scanout(previous);
     unlock(&kms.lock);
     if (dropped) buffer_put(dropped);
+    notify_virgl_scanout();
     if (p->flags & 1) queue_event(fd, f, p->user_data);
     return 0;
 }
@@ -673,8 +737,10 @@ static int remove_fb(uint32_t id) {
     lock(&kms.lock);
     struct framebuffer *f = fb_lookup(id);
     struct buffer *b = f ? f->buffer : NULL;
-    if (f) { *f = (struct framebuffer) {0}; if (kms.scanout == id) { kms.scanout = 0; kms.mode_valid = false; } }
+    bool cleared = false;
+    if (f) { *f = (struct framebuffer) {0}; if (kms.scanout == id) { kms.scanout = 0; kms.mode_valid = false; cleared = true; } }
     unlock(&kms.lock);
+    if (cleared) atomic_store_explicit(&virgl_scanout_on, false, memory_order_release);
     if (!b) return _ENOENT;
     buffer_put(b);
     return 0;
@@ -770,6 +836,7 @@ static ssize_t drm_ioctl_size(int command) {
         case DRM_MODE_ADDFB2_: case DRM_MODE_GETFB2_: return sizeof(struct fb_cmd2);
         case DRM_MODE_RMFB_: return 4;
         case DRM_MODE_PAGE_FLIP_: return sizeof(struct page_flip);
+        case DRM_MODE_DIRTYFB_: return 24;
         case DRM_MODE_GETPLANE_: return sizeof(struct get_plane);
         case DRM_MODE_SETPLANE_: return 48;
         case DRM_MODE_OBJ_GETPROPERTIES_: return sizeof(struct obj_get_properties);
@@ -889,6 +956,8 @@ static int virgl_execbuffer(struct drm_file *f, struct virtgpu_execbuffer *e, bo
     int err = e->size ? virgl->submit(f->ctx_id, commands, e->size / 4) : 0;
     if (err) fprintf(stderr, "VIRTGPU: command stream rejected by the renderer (%d), ctx %u, %u dwords\n", err, f->ctx_id, e->size / 4);
     free(commands);
+    if (!err && e->size && atomic_load_explicit(&virgl_scanout_on, memory_order_acquire))
+        notify_virgl_scanout();
     return err ? _EINVAL : 0;
 }
 
@@ -1004,6 +1073,7 @@ static int drm_ioctl_dispatch(struct fd *fd, int command, void *arg) {
         }
         case DRM_MODE_SETCRTC_: return set_crtc(arg);
         case DRM_MODE_PAGE_FLIP_: return page_flip(fd, f, arg);
+        case DRM_MODE_DIRTYFB_: notify_virgl_scanout(); return 0;
         case DRM_MODE_ADDFB_: {
             struct fb_cmd *c = arg;
             if (c->bpp != 32 || (c->depth != 24 && c->depth != 32)) return _EINVAL;
@@ -1156,6 +1226,7 @@ static int drm_close(struct fd *fd) {
         released[n++] = kms.fbs[i].buffer;
         kms.fbs[i] = (struct framebuffer) {0};
     }
+    if (!kms.scanout) atomic_store_explicit(&virgl_scanout_on, false, memory_order_release);
     unlock(&kms.lock);
     while (n) buffer_put(released[--n]);
     for (unsigned i = 0; i < MAX_HANDLES; i++)

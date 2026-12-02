@@ -39,7 +39,7 @@ bool contains_mount_point(const char *path) {
 }
 
 static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
-        const char *path_raw, int flags, int mode, bool execute) {
+        const char *path_raw, int flags, int mode, bool execute, int resolve_flags) {
     if (flags & O_RDWR_ && flags & O_WRONLY_)
         return ERR_PTR(_EINVAL);
 
@@ -49,7 +49,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // host open(): path_normalize resolves the final component itself, so by
     // the time the fs open() runs the symlink is already gone. Leaving it
     // unresolved makes the S_ISLNK check below return ELOOP, as Linux does.
-    int normalize_flags = flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW;
+    int normalize_flags = (flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) | resolve_flags;
     struct fd *target = NULL;
     int err = fs ? path_normalize_in_fs(fs, at, path_raw, path, normalize_flags) :
         path_normalize_target(at, path_raw, path, normalize_flags, &target);
@@ -194,17 +194,21 @@ const struct fd_ops opath_fdops = { .lseek = opath_lseek };
 bool fd_is_path_only(struct fd *fd) { return fd->ops == &opath_fdops; }
 
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode) {
-    return generic_openat_impl(NULL, at, path, flags, mode, false);
+    return generic_openat_impl(NULL, at, path, flags, mode, false, 0);
+}
+
+struct fd *generic_openat_resolve(struct fd *at, const char *path, int flags, int mode, int resolve_flags) {
+    return generic_openat_impl(NULL, at, path, flags, mode, false, resolve_flags);
 }
 
 // Execution reads file bytes using host descriptors but checks Linux execute
 // permission, not guest read permission (execute-only binaries are valid).
 struct fd *generic_open_execat(struct fd *at, const char *path, int flags) {
-    return generic_openat_impl(NULL, at, path, flags, 0, true);
+    return generic_openat_impl(NULL, at, path, flags, 0, true, 0);
 }
 
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode) {
-    return generic_openat_impl(fs, AT_PWD, path, flags, mode, false);
+    return generic_openat_impl(fs, AT_PWD, path, flags, mode, false, 0);
 }
 
 struct fd *generic_open(const char *path, int flags, int mode) {

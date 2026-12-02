@@ -49,6 +49,7 @@ struct attr {
 
 struct fd *generic_open(const char *path, int flags, int mode);
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode);
+struct fd *generic_openat_resolve(struct fd *at, const char *path, int flags, int mode, int resolve_flags);
 struct fd *generic_open_execat(struct fd *at, const char *path, int flags);
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode);
 extern lock_t beneath_path_lock;

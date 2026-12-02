@@ -337,6 +337,49 @@ static fd_t openat2_beneath_nosymlinks(fd_t at_f, addr_t path_addr, uint64_t fla
     return f_install(guest, (int)flags);
 }
 
+#define RESOLVE_NO_XDEV_ 0x01
+#define RESOLVE_IN_ROOT_ 0x10
+#define RESOLVE_CACHED_ 0x20
+
+// Resolution constraints the special cases above don't take: walk the path in the generic VFS with the constraints
+// applied component by component (fs/path.c N_RESOLVE_*).
+static fd_t openat2_resolve(fd_t at_f, addr_t path_addr, uint64_t how_flags, uint64_t how_mode, uint64_t resolve) {
+    if (resolve & ~(uint64_t)(RESOLVE_NO_XDEV_ | RESOLVE_NO_MAGICLINKS_ | RESOLVE_NO_SYMLINKS_ | RESOLVE_BENEATH_ |
+                              RESOLVE_IN_ROOT_ | RESOLVE_CACHED_))
+        return _EINVAL;
+    if ((resolve & RESOLVE_BENEATH_) && (resolve & RESOLVE_IN_ROOT_))
+        return _EINVAL;
+    if (resolve & RESOLVE_CACHED_)
+        return _EAGAIN;   // Linux: the walk could not be done from the dentry cache alone; the caller retries without it
+
+    char path[MAX_PATH];
+    if (user_read_string(path_addr, path, sizeof(path)))
+        return _EFAULT;
+
+    dword_t flags = (dword_t)how_flags;
+    mode_t_ mode = (mode_t_)how_mode;
+    if (flags & O_PATH_)
+        flags &= O_PATH_ | O_CLOEXEC_ | O_DIRECTORY_ | O_NOFOLLOW_;
+    if (flags & O_CREAT_)
+        apply_umask(&mode);
+
+    int resolve_flags = 0;
+    if (resolve & RESOLVE_NO_XDEV_) resolve_flags |= N_RESOLVE_NO_XDEV;
+    if (resolve & RESOLVE_NO_MAGICLINKS_) resolve_flags |= N_RESOLVE_NO_MAGICLINKS;
+    if (resolve & RESOLVE_NO_SYMLINKS_) resolve_flags |= N_RESOLVE_NO_SYMLINKS;
+    if (resolve & RESOLVE_BENEATH_) resolve_flags |= N_RESOLVE_BENEATH;
+    if (resolve & RESOLVE_IN_ROOT_) resolve_flags |= N_RESOLVE_IN_ROOT;
+
+    struct fd *at = (path[0] == '/' && !(resolve_flags & (N_RESOLVE_BENEATH | N_RESOLVE_IN_ROOT)))
+        ? AT_PWD : at_fd(at_f);
+    if (at == NULL)
+        return _EBADF;
+    struct fd *fd = generic_openat_resolve(at, path, flags, mode, resolve_flags);
+    if (IS_ERR(fd))
+        return PTR_ERR(fd);
+    return f_install(fd, flags);
+}
+
 fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     STRACE("openat2(%d, %#x, %#x, %#zx)", at_f, path_addr, how_addr, size);
     if (size < sizeof(struct open_how_))
@@ -352,9 +395,9 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     uint64_t beneath = RESOLVE_BENEATH_ | RESOLVE_NO_SYMLINKS_;
     if ((how.resolve & beneath) == beneath && !(how.resolve & ~(beneath | RESOLVE_NO_MAGICLINKS_)))
         return openat2_beneath_nosymlinks(at_f, path_addr, how.flags, how.mode);
-    // Other resolution constraints still fail closed.
+    // Other resolution constraints go through the generic walk, which applies each one per component.
     if (how.resolve != 0)
-        return _EINVAL;
+        return openat2_resolve(at_f, path_addr, how.flags, how.mode, how.resolve);
     return sys_openat(at_f, path_addr, (dword_t)how.flags, (mode_t_)how.mode);
 }
 

@@ -81,16 +81,19 @@ static struct termios_ termios_from_real(struct termios real) {
 }
 
 static struct termios old_termios;
-static bool real_tty_is_open;
+static bool real_tty_has_termios;
 static int real_tty_init(struct tty *tty) {
     if (tty->num != REAL_TTY_NUM)
         return 0;
 
     struct winsize winsz;
     if (ioctl(STDIN_FILENO, TIOCGWINSZ, &winsz) < 0) {
-        if (errno == ENOTTY)
-            goto notty;
-        return errno_map();
+        // Darwin sockets report EOPNOTSUPP for TIOCGWINSZ.
+        if (errno != ENOTTY && errno != EOPNOTSUPP)
+            return errno_map();
+        tty->winsize.col = 80;
+        tty->winsize.row = 40;
+        goto start_reader;
     }
     tty->winsize.col = winsz.ws_col;
     tty->winsize.row = winsz.ws_row;
@@ -109,13 +112,13 @@ static int real_tty_init(struct tty *tty) {
 #endif
     if (tcsetattr(STDIN_FILENO, TCSANOW, &termios) < 0)
         ERRNO_DIE("failed to set terminal to raw mode");
-notty:
-
-    if (pthread_create(&tty->thread, NULL,  real_tty_read_thread, tty) < 0)
-        // ok if this actually happened it would be weird AF
+    real_tty_has_termios = true;
+start_reader:
+    if (pthread_create(&tty->thread, NULL, real_tty_read_thread, tty) != 0) {
+        real_tty_reset_term();
         return _EIO;
+    }
     pthread_detach(tty->thread);
-    real_tty_is_open = true;
     return 0;
 }
 
@@ -126,7 +129,7 @@ static int real_tty_write(struct tty *tty, const void *buf, size_t len, bool UNU
 }
 
 void real_tty_reset_term() {
-    if (!real_tty_is_open) return;
+    if (!real_tty_has_termios) return;
     if (tcsetattr(STDIN_FILENO, TCSANOW, &old_termios) < 0 && errno != ENOTTY) {
         printk("failed to reset terminal: %s\n", strerror(errno));
         abort();

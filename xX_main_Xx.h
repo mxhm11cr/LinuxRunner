@@ -66,7 +66,8 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
     const char *workdir = NULL;
     const struct fs_ops *fs = &realfs;
     const char *console = "/dev/tty1";
-    while ((opt = getopt(argc, argv, "+r:f:d:c:n:")) != -1) {
+    bool force_console = false;
+    while ((opt = getopt(argc, argv, "+r:f:d:c:n:t")) != -1) {
         switch (opt) {
             case 'r':
             case 'f':
@@ -79,6 +80,9 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
                 break;
             case 'c':
                 console = optarg;
+                break;
+            case 't':
+                force_console = true;
                 break;
             case 'n':
                 if (native_offload_add(optarg) < 0)
@@ -254,7 +258,7 @@ do_exec:
     if (err < 0)
         return err;
     tty_drivers[TTY_CONSOLE_MAJOR] = &real_tty_driver;
-    if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+    if (force_console || (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO))) {
         err = create_stdio(console, TTY_CONSOLE_MAJOR, 1);
         if (err < 0)
             return err;

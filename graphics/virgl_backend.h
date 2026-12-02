@@ -20,6 +20,10 @@ struct lr_virgl_backend {
     void (*context_destroy)(uint32_t ctx_id);
     // `backing` is host memory shared with the guest's mapping of the resource.
     int (*resource_create)(const struct lr_virgl_resource_args *args, void *backing, size_t size);
+    // Optional: guest/host3d blob resource (VIRTGPU_RESOURCE_CREATE_BLOB). `backing` is NULL for host-only memory.
+    // When absent the node does not advertise VIRTGPU_PARAM_RESOURCE_BLOB / HOST_VISIBLE.
+    int (*resource_create_blob)(uint32_t ctx_id, uint32_t handle, uint32_t blob_mem, uint32_t blob_flags,
+                                uint64_t blob_id, void *backing, size_t size);
     void (*resource_unref)(uint32_t handle);
     void (*context_attach)(uint32_t ctx_id, uint32_t handle);
     int (*submit)(uint32_t ctx_id, const void *commands, uint32_t dwords);

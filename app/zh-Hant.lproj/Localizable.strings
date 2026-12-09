@@ -1,4 +1,8 @@
 /* Traditional Chinese (zh-Hant) localization. English source text is used as the lookup key. */
+"%@ · %ld GB memory" = "%@ · %ld GB 記憶體";
+"%ld cores" = "%ld 個核心";
+"%ld CPU cores" = "%ld 個 CPU 核心";
+"%ld CPU cores (%ld performance, %ld efficiency)" = "%ld 個 CPU 核心（%ld 個效能核心、%ld 個效率核心）";
 "/mnt/LinuxRunnerShared  ·  ~/Shared" = "/mnt/LinuxRunnerShared · ~/共用";
 "1 minute" = "1分鐘";
 "10 minutes" = "10分鐘";
@@ -20,6 +24,7 @@
 "Account tools (and sudo for administrators) are installed automatically if this environment lacks them. LinuxRunner sends only Linux's own password hash and stores no password." = "如果此環境缺少帳戶工具（以及管理員的 sudo），則會自動安裝它們。 LinuxRunner 僅發送 Linux 自己的密碼雜湊且不儲存密碼。";
 "Activate JIT" = "啟用 JIT";
 "Activate with StikDebug" = "使用 StikDebug 啟用";
+"Active" = "使用中";
 "Active Linux Environment" = "目前的 Linux 環境";
 "Actual Size" = "實際尺寸";
 "Add a Distribution" = "新增發行版";
@@ -53,9 +58,11 @@
 "Apply tracing filters" = "應用追蹤過濾器";
 "Apps" = "應用程式";
 "Apps & Packages" = "應用程式與套件";
+"APT, i3 and Ubuntu GNOME" = "APT、i3 與 Ubuntu GNOME";
 "Arcadia" = "阿卡迪亞";
 "Arch Linux ARM (ARM64)" = "Arch Linux ARM (ARM64)";
 "Arch Linux ARM · aarch64 · rolling release" = "Arch Linux ARM · aarch64 · 捲動發布";
+"Arch-based · Experimental" = "以 Arch 為基礎 · 實驗性";
 "Arguments as a JSON array" = "JSON 陣列形式的參數";
 "ARM64 interpreter; JIT is not required. The renderer for Linux applications is chosen in Settings › Graphics." = "ARM64直譯器；不需要 JIT。 Linux 應用程式的渲染器在設定 › 圖形中選擇。";
 "Audio" = "音訊";
@@ -77,6 +84,7 @@
 "Boot the Linux runtime" = "啟動 Linux 執行環境";
 "Browse" = "瀏覽";
 "Build web apps and preview them in Safari" = "建置網頁應用程式並在 Safari 預覽";
+"By System76" = "System76 開發";
 "Cancel" = "取消";
 "Cancel Installation" = "取消安裝";
 "Cancel Trackpad Connection" = "取消觸控板連接";
@@ -134,6 +142,7 @@
 "Copy Full Report" = "複製完整報告";
 "Could not check for updates" = "無法檢查更新";
 "CPU & Memory" = "CPU 與記憶體";
+"CPU Cores" = "CPU 核心";
 "CPU only; most compatible, slowest" = "僅使用 CPU；相容性最高，但速度最慢";
 "Crash Details" = "崩潰詳情";
 "Create" = "建立";
@@ -147,10 +156,12 @@
 "Current Session" = "目前工作階段";
 "Cursor" = "遊標";
 "Custom firmware often does not advertise its service. Connecting looks for a known serial service first, then for any writable and notifying characteristic pair." = "定制韌體通常不會宣傳其服務。連接首先查找已知的串行服務，然後查找任何可寫入和通知的特徵對。";
+"Custom: %ld cores" = "自訂：%ld 個核心";
 "Dark" = "深色";
 "Debian GNU/Linux 13 (ARM64) — recommended" = "Debian GNU/Linux 13 (ARM64) — 推薦";
 "Debian GNU/Linux 13.7 (trixie) · ARM64" = "Debian GNU/Linux 13.7 (trixie) · ARM64";
 "Debian is recommended. Arch Linux ARM is a rolling release with pacman and experimental X11/Wayland desktops. Fedora offers experimental DNF userspace with a lightweight X11 desktop. Ubuntu Base uses APT; Pop!_OS and Zorin OS build on it, and Void Linux is an independent, very light rolling release. Kali Linux is the official Kali userspace with its Xfce desktop and optional standard tools; kernel-level features such as monitor-mode Wi-Fi, raw packet capture and kernel modules are not available on iOS. Alpine is small and mainly for the terminal. SteamOS ARM64 is experimental: it is installed from Valve's SteamFrame recovery image (not official SteamOS support; Steam games are not supported). Desktop compatibility varies." = "推薦使用Debian。 Arch Linux ARM 是一個滾動版本，帶有 pacman 和實驗性 X11/Wayland 桌面。 Fedora 提供具有輕量級 X11 桌面的實驗性 DNF 使用者空間。 Ubuntu Base 使用 APT； Pop!_OS 和 Zorin OS 建構於其之上，而 Void Linux 是一個獨立的、非常輕量級的滾動版本。 Kali Linux 是官方 Kali 使用者空間，具有 Xfce 桌面和可選的標準工具； iOS 上不提供監控模式 Wi-Fi、原始資料包擷取和核心模組等核心級功能。 Alpine規模較小，主要為終端機。 SteamOS ARM64 是實驗性的：它是從 Valve 的 SteamFrame 復原映像安裝的（不是官方 SteamOS 支援；不支援 Steam 遊戲）。桌面相容性各不相同。";
+"Declarative · Experimental" = "宣告式 · 實驗性";
 "Default Linux Session User" = "預設 Linux 工作階段使用者";
 "Delete Distribution" = "刪除發行版";
 "Delete Distribution?" = "要刪除這個發行版嗎？";
@@ -186,14 +197,18 @@
 "DISPLAY and Xauthority are set for each GUI session. Install GUI Support before launching X11 applications." = "DISPLAY 和 Xauthority 是為每個 GUI 工作階段設定的。在啟動 X11 應用程式之前安裝 GUI 支援。";
 "Distribution" = "Linux 發行版";
 "Distributions" = "Linux 發行版";
+"DNF userspace" = "DNF 使用者空間";
 "Done" = "完成";
 "Download IPA" = "下載國際音標";
 "Downloads official Debian packages from a bundled manifest authenticated against Debian's signed release and SHA-256 package index. Requires at least 1 GB free space. Alpine remains installed." = "從捆綁清單下載官方 Debian 套件，並根據 Debian 的簽名版本和 SHA-256 套件索引進行驗證。需要至少 1 GB 可用空間。 Alpine 仍維持安裝狀態。";
+"Downloads Valve's ARM64 recovery image; not official SteamOS support, no Steam games" = "下載 Valve 的 ARM64 復原映像；不代表官方支援 SteamOS，也不支援 Steam 遊戲";
 "Downloads Valve's SteamFrame recovery image from Valve's server, checks its published SHA-256, and installs its ARM64 system with a terminal and the Plasma X11 desktop. Two display packages (x11vnc, libvncserver) come from Arch Linux ARM with pinned checksums. The download is removed after installation. Keep LinuxRunner open while it installs." = "從 Valve 的伺服器下載 Valve 的 SteamFrame 復原映像，檢查其發布的 SHA-256，並使用終端機和 Plasma X11 桌面安裝其 ARM64 系統。兩個顯示包（x11vnc、libvncserver）來自固定校驗和的 Arch Linux ARM。安裝後，下載內容將會被刪除。安裝時保持 LinuxRunner 開啟。";
 "Each board becomes a Linux serial port (/dev/ttyBLE0-3). Works with ESP32 Nordic UART, HM-10/CC254x, Microchip RN4870/BM70, u-blox, Ezurio (Laird), DFRobot Bluno and Telit modules, and with custom firmware that has one writable and one notifying characteristic. Dropped links reconnect by themselves on the same port." = "每塊板成為一個 Linux 序列埠 (/dev/ttyBLE0-3)。可與 ESP32 Nordic UART、HM-10/CC254x、Microchip RN4870/BM70、u-blox、Ezurio (Laird)、DFRobot Bluno 和 Telit 模組配合使用，並可使用具有一項可寫入和一項通知特性的自訂韌體。斷開的連結會在同一連接埠上自行重新連線。";
 "Each distribution keeps its own packages and files. One runs at a time; switching takes effect when LinuxRunner is reopened." = "每個發行版都有各自的套件與檔案。一次只能執行一個；重新開啟 LinuxRunner 後才會切換。";
 "Effects" = "效果";
+"Efficient" = "高效";
 "Embedded Development" = "嵌入式開發";
+"emerge · Experimental" = "emerge · 實驗性";
 "Enable at Launch" = "啟動時啟用";
 "Enable JIT" = "啟用 JIT";
 "Enables external output and opens trackpad controls when a separate display and desktop frame are available." = "當單獨的顯示器和桌面框架可用時，啟用外部輸出並開啟觸控板控制。";
@@ -252,6 +267,8 @@
 "Full Screen" = "全螢幕";
 "General" = "一般";
 "Gentoo (ARM64) — experimental" = "Gentoo (ARM64) — 實驗性的";
+"Gentoo with prebuilt binary packages; terminal" = "提供預先建置的二進位套件；以終端機為主";
+"Genuine NixOS with the Nix package manager; Xfce desktop" = "真正的 NixOS，搭配 Nix 套件管理員與 Xfce 桌面";
 "Get" = "獲取";
 "Get StikDebug" = "取得 StikDebug";
 "GPU (Metal)" = "GPU（Metal）";
@@ -268,6 +285,7 @@
 "Host app resident memory, including the interpreter and guest workloads." = "主機應用程式駐留內存，包括直譯器和來賓工作負載。";
 "Host Interface Addresses" = "主機介面位址";
 "Host screen capabilities; these are not additional guest resolution or refresh-rate controls." = "主機螢幕功能；這些不是額外的訪客解析度或更新率控制。";
+"How it works" = "運作方式";
 "Hyprland effects" = "海普蘭德效應";
 "Immersive Landscape" = "沉浸式景觀";
 "Import" = "進口";
@@ -275,6 +293,8 @@
 "Import File Here" = "在此匯入文件";
 "Import Pairing File" = "匯入配對文件";
 "In the Linux terminal: picocom -b 115200 /dev/ttyBLE0, or pyserial serial.Serial(\"/dev/ttyBLE0\"). The baud rate is accepted but BLE ignores it; the board's firmware sets its own UART speed." = "在 Linux 終端機中執行：picocom -b 115200 /dev/ttyBLE0，或使用 pyserial serial.Serial(\"/dev/ttyBLE0\")。波特率會被接受，但 BLE 不會使用；開發板的韌體會設定自己的 UART 速度。";
+"Independent" = "獨立發行版";
+"Independent rolling release with xbps; very light" = "採用 xbps 的獨立滾動更新發行版，極為輕巧";
 "Information" = "資訊";
 "Input" = "輸入";
 "Input & Controls" = "輸入和控制";
@@ -307,6 +327,7 @@
 "Interfaces Available to iOS" = "iOS 可用的介面";
 "Interpreter" = "口譯員";
 "Interpreter Active" = "口譯員活躍";
+"iOS allows LinuxRunner about %@ now" = "iOS 目前允許 LinuxRunner 使用約 %@ 記憶體";
 "iOS allows one Linux runtime per app launch, so this restart is needed once." = "iOS 允許每次應用程式啟動一個 Linux 執行階段，因此需要重新啟動一次。";
 "iOS does not let an app replace itself. The installer you choose signs and installs the update; LinuxRunner never asks for your Apple ID. Keep the same bundle identifier so your data stays." = "iOS 不允許應用程式自行替換。您選擇的安裝程式會簽署並安裝更新； LinuxRunner 永遠不會詢問您的 Apple ID。保留相同的套件標識符，以便保留您的資料。";
 "iOS Network Path" = "iOS 網路路徑";
@@ -318,6 +339,7 @@
 "Kali standard tools installed" = "已安裝 Kali 標準工具";
 "Kali Tools (Optional)" = "Kali 工具（選購）";
 "Kali's standard tool selection (kali-linux-default) from Kali's signed archive: about 1.5 GB to download and 6 GB installed. Tools that need kernel access, such as monitor-mode Wi-Fi, raw packet capture or kernel modules, install but cannot use those features on iOS." = "來自 Kali 簽章存檔的 Kali 標準工具選擇 (kali-linux-default)：下載約 1.5 GB，安裝約 6 GB。需要核心存取的工具（例如監控模式 Wi-Fi、原始資料包擷取或核心模組）可以安裝，但無法在 iOS 上使用這些功能。";
+"Kali's Xfce desktop and tool sets" = "Kali 的 Xfce 桌面與工具集";
 "Keep folders in sync with your computers" = "讓資料夾與你的電腦保持同步";
 "Keep Linux Running in Background" = "在背景保持 Linux 執行";
 "Keep LinuxRunner open until it finishes" = "保持 LinuxRunner 開啟直到完成";
@@ -333,6 +355,8 @@
 "Library folder" = "庫資料夾";
 "Liftoff" = "升空";
 "Light" = "淺色";
+"Lightweight desktop and KDE Plasma" = "輕量桌面環境與 KDE Plasma";
+"Limited" = "受限";
 "Link any folder from the Files app (iCloud Drive, a USB drive, a server). Linux sees it at /mnt/<name>." = "連結「檔案」應用程式中的任何資料夾（iCloud 磁碟機、USB 磁碟機、伺服器）。 Linux 將其視為 /mnt/<name>。";
 "Linked" = "已連結";
 "Linux" = "Linux";
@@ -348,10 +372,12 @@
 "Linux is not running" = "Linux 尚未執行";
 "Linux is not running." = "Linux 尚未執行。";
 "Linux is ready" = "Linux 已就緒";
+"Linux Memory" = "Linux 記憶體";
 "Linux Not Running" = "Linux 未執行";
+"Linux off" = "Linux 已關閉";
 "Linux programs read and write the folder where Files allows it; new files belong to the default Linux user. iCloud files download when opened. Removing a link never deletes the files." = "Linux 程式在 Files 允許的情況下讀寫資料夾；新檔案屬於預設的 Linux 使用者。 iCloud 檔案開啟時下載。刪除連結永遠不會刪除檔案。";
 "Linux programs see each folder at the path shown, with read and write access where Files allows it. New files there belong to the default Linux user. Removing a folder here only removes the link; the files stay where they are." = "Linux 程式會看到所示路徑中的每個資料夾，並在「檔案」允許的情況下具有讀寫存取權限。那裡的新檔案屬於預設的 Linux 使用者。此處刪除資料夾僅刪除連結；檔案保留在原處。";
-"Linux programs start this many worker threads, each on its own core. More cores speed up compiling, rendering and browsers but use more battery and heat. Balanced keeps 4." = "Linux 程式啟動這麼多工作線程，每個線程都有自己的核心。更多的核心可以加快編譯、渲染和瀏覽器的速度，但會消耗更多的電池和熱量。平衡保持4。";
+"Linux programs start this many worker threads, each on its own core. More cores speed up compiling, rendering and browsers but use more battery and heat. Balanced keeps 4." = "Linux 程式會啟動這麼多個工作執行緒，每個執行緒都會在自己的核心上執行。核心越多，編譯、算圖與瀏覽器的速度越快，但也更耗電、更容易發熱。「平衡」模式最多使用 4 個核心。";
 "Linux Serial Ports" = "Linux 序列埠";
 "Linux Sound" = "Linux 聲音";
 "Linux stopped" = "Linux 停止了";
@@ -378,15 +404,18 @@
 "Looking for boards…" = "尋找板子...";
 "Lowercase letters, digits, - and _. LinuxRunner stores only Linux's own password hash, never the password." = "小寫字母、數字、- 和 _。 LinuxRunner 僅儲存 Linux 自己的密碼雜湊值，從不儲存密碼。";
 "Lowest brightness while the screensaver shows" = "螢幕保護程式顯示時亮度最低";
+"Mainly for the terminal" = "主要供終端機使用";
 "Manage" = "管理";
 "Manage Accounts" = "管理帳戶";
 "Manage your Linux files from any browser" = "從任何瀏覽器管理 Linux 檔案";
 "Manjaro ARM (ARM64) — experimental" = "Manjaro ARM (ARM64) — 實驗性";
+"Manjaro's repositories with Arch's desktops" = "Manjaro 套件庫，搭配 Arch 桌面環境";
 "Match System" = "比賽系統";
 "MB" = "MB";
 "Media, books and file servers for your home network. They run while LinuxRunner is open, or in the background when Keep Linux Running in Background is on; iOS can still pause them." = "適用於您的家庭網路的媒體、書籍和檔案伺服器。它們在 LinuxRunner 開啟時執行，或在「Keep Linux Running in Background」開啟時在背景執行； iOS 仍然可以暫停它們。";
 "Memory Dispatch Fusion" = "記憶體調度融合";
 "Memory Dispatch Fusion: on by default from build 884. Applies after fully closing and reopening LinuxRunner. Uses the same Asbestos engine with fewer dispatch steps per memory access (Mac: Python and Node startup 4-5% faster, ABI suites and browser tests pass). Turn off to restore the previous memory dispatch path if an app misbehaves." = "記憶體調度融合：從版本 884 開始預設開啟。完全關閉並重新開啟 LinuxRunner 後套用。使用相同的石棉引擎，每次記憶體存取的調度步驟更少（Mac：Python 和 Node 啟動速度提高 4-5%，ABI 套件和瀏覽器測試通過）。如果應用程式行為不當，請關閉以恢復先前的記憶體調度路徑。";
+"Memory Entitlements" = "記憶體權限";
 "Metal GPU" = "Metal GPU";
 "Metal GPU Active" = "金屬 GPU 活動";
 "Metal GPU when it starts; software otherwise" = "Metal GPU 啟動時使用 GPU，否則使用軟體繪圖";
@@ -397,6 +426,7 @@
 "MIDI only" = "僅 MIDI";
 "Mode" = "模式";
 "Modes" = "模式";
+"Modes are off until you start them and stop when Linux stops. Installs use %@'s own packages (network needed once). Network modes are reachable only by devices on the same Wi-Fi while LinuxRunner is open or running in the background." = "模式預設為關閉，啟動後才會執行，Linux 停止時也會一併停止。安裝時會使用 %@ 自有的套件（需要網路）；LinuxRunner 開啟或在背景執行時，網路模式僅能由連上相同 Wi‑Fi 的裝置存取。";
 "Mouse Pointer" = "滑鼠指標";
 "Moved, disconnected or access revoked. Reconnect it, or remove and add it again." = "移動、斷開連線或存取權限被撤銷。重新連接，或刪除並重新新增。";
 "Name" = "名稱";
@@ -411,6 +441,7 @@
 "New Password" = "新密碼";
 "New password" = "新密碼";
 "Next Desktop Start" = "下一個桌面啟動";
+"Next launch" = "下次啟動時使用";
 "No adapter connected" = "未連接適配器";
 "No applications match this filter." = "沒有符合此篩選條件的應用程式。";
 "No catalog apps found in this distribution's package lists. If the repositories were never refreshed, refresh them first." = "在此發行版的套件清單中找不到目錄應用程式。如果儲存庫從未重新整理過，請先重新整理它們。";
@@ -455,14 +486,17 @@
 "OpenGL 4.6 through Vulkan on the GPU; experimental" = "透過 GPU 上的 Vulkan 執行 OpenGL 4.6；實驗性功能";
 "OpenGL draws run on the GPU; recommended" = "OpenGL 繪圖使用 GPU；建議選擇";
 "openSUSE Tumbleweed (ARM64) — experimental" = "openSUSE Tumbleweed (ARM64) — 實驗性";
+"openSUSE's rolling release; Xfce desktop" = "openSUSE 滾動更新版本，搭配 Xfce 桌面";
 "Operations use this running environment's real package manager." = "操作使用此運作環境的真實套件管理器。";
 "Option Sends Escape" = "選項發送轉義";
 "Or create a new account" = "或建立一個新帳戶";
 "Output, dependency plans and progress open in a Linux terminal. Removal asks for confirmation there. Close the terminal when finished, then refresh the installed list. Cancellation during configuration may require Repair Center." = "輸出、依賴計劃和進度在 Linux 終端機中開啟。刪除要求在那裡確認。完成後關閉終端，然後重新整理已安裝清單。配置期間取消可能需要維修中心。";
+"Over limit" = "超出限制";
 "Package Details" = "套件詳情";
 "Package name or search term" = "套件名稱或搜尋詞";
 "Package Results" = "包裹結果";
 "Packages" = "套件";
+"pacman, X11 and Wayland desktops, KDE Plasma" = "pacman、X11 與 Wayland 桌面環境、KDE Plasma";
 "Pair Again" = "再次配對";
 "Pair on This Device" = "在此裝置上配對";
 "Password" = "密碼";
@@ -488,6 +522,7 @@
 "Reading package information" = "讀取包資訊";
 "Ready" = "就緒";
 "Recheck the Fedora RPM database and dependencies. This check reports remaining inconsistencies; it does not automatically reconstruct the database or replace packages." = "重新檢查 Fedora RPM 資料庫和依賴項。此檢查報告剩餘的不一致之處；它不會自動重建資料庫或替換包。";
+"Recommended" = "推薦";
 "Reconnect" = "重新連接";
 "Reconnect Viewer" = "重新連接檢視器";
 "Refresh" = "重新整理";
@@ -528,11 +563,13 @@
 "Review Changes" = "審查變更";
 "Review Package Upgrade" = "查看套件升級";
 "Review Removal" = "評論刪除";
+"Rolling release" = "滾動更新";
 "Running" = "執行中";
 "Runtime" = "執行階段";
 "Runtime Diagnostics" = "執行階段診斷";
 "Runtime health" = "執行階段健康狀況";
 "Runtime running" = "執行階段執行";
+"Safe" = "安全";
 "Safe Mode" = "安全模式";
 "Save" = "儲存";
 "Save documents first. This closes applications in this desktop. Linux files and other terminal sessions are retained." = "先儲存文件。這將關閉該桌面中的應用程式。 Linux 檔案和其他終端機工作階段將會保留。";
@@ -547,6 +584,7 @@
 "Search messages" = "搜尋訊息";
 "Search name or PID" = "搜尋名稱或PID";
 "Section" = "部分";
+"Security tools" = "安全性工具";
 "Select this environment for the next launch, then reopen LinuxRunner." = "選擇此環境進行下次啟動，然後重新開啟 LinuxRunner。";
 "Select this environment for the next launch, then reopen LinuxRunner. Its installed packages and files are preserved." = "選擇此環境進行下次啟動，然後重新開啟 LinuxRunner。其安裝的套件和檔案將保留。";
 "Self-Hosting" = "自託管";
@@ -581,20 +619,23 @@
 "Sign In to Tailscale" = "登入 Tailscale";
 "Sign in with your Tailscale account in Safari and approve this iPhone; it then joins your tailnet." = "在 Safari 中使用您的 Tailscale 帳戶登入並批准此 iPhone；然後它會加入您的尾網。";
 "Slide to move, tap to click, hold and slide to drag; two fingers scroll or tap for right click in touchpad mode. Clipboard text is sent only when requested." = "滑動進行移動，點選進行點選，按住並滑動進行拖曳；在觸控板模式下，兩根手指捲動或點選以右鍵點選。僅在請求時發送剪貼簿文字。";
+"Small and fast" = "小巧快速";
 "Software" = "軟體";
 "Software (Mesa)" = "軟體（Mesa）";
 "Software Rendering" = "軟體繪圖";
 "SSH Mode" = "SSH 模式";
+"Stable, widest app support, all desktops" = "穩定、應用程式支援最廣，並支援各種桌面環境";
 "Standalone GUI Test" = "獨立 GUI 測試";
 "Start a desktop to see which renderer it uses." = "啟動桌面以查看它使用哪個渲染器。";
 "Start a graphical session" = "啟動圖形工作階段";
 "Start Desktop" = "啟動桌面";
 "Start Linux" = "啟動 Linux";
+"Start Linux on the Home screen to install or use a mode." = "請先在首頁啟動 Linux，再安裝或使用模式。";
 "Start Linux to add folders." = "啟動 Linux 新增資料夾。";
 "Start Linux to install a desktop. Installed desktops can be selected now and apply to the next desktop start." = "請先啟動 Linux 再安裝桌面。你現在即可選擇已安裝的桌面，並於下次啟動桌面時套用。";
 "Start Runtime on Launch" = "啟動時啟動執行階段";
 "Start the Linux runtime to add folders." = "啟動 Linux 執行階段以新增資料夾。";
-"Starting" = "開始";
+"Starting" = "正在啟動";
 "Starting desktop…" = "啟動桌面...";
 "Starting Linux…" = "啟動 Linux...";
 "Starting the desktop" = "啟動桌面";
@@ -606,6 +647,7 @@
 "Stop" = "停止";
 "Stop Desktop" = "停止桌面";
 "Stop Desktop?" = "停止桌面？";
+"Stopped" = "已停止";
 "Stopped with an error" = "已停止，發生錯誤";
 "Storage" = "儲存空間";
 "Storage & Maintenance" = "儲存與維護";
@@ -630,7 +672,7 @@
 "Text Sharpness" = "文字清晰度";
 "The distribution updates its account databases. Home directories and files remain, with their existing numeric ownership. Close this user's sessions first. No forced deletion is used." = "Linux 發行版會更新帳號資料庫。家目錄與檔案都會保留，原有的數字型擁有者 ID 也不會變更。請先關閉此使用者的工作階段。系統不會強制刪除資料。";
 "The GPU starts together with Linux" = "GPU與Linux一起啟動";
-"The memory Linux programs see. Java, browsers and games size their heaps from it. What they really use still counts against the limit iOS gives LinuxRunner." = "Linux程式所見的記憶體。 Java、瀏覽器和遊戲都從中調整堆疊大小。他們真正使用的仍然取決於 iOS 給 LinuxRunner 的限制。";
+"The memory Linux programs see. Java, browsers and games size their heaps from it. What they really use still counts against the limit iOS gives LinuxRunner." = "這是 Linux 程式可見的記憶體容量。Java、瀏覽器與遊戲會依此調整記憶體堆積；實際使用量仍會計入 iOS 給 LinuxRunner 的用量限制。";
 "The package log is kept; Settings › Repair Center can check and repair the package database without deleting your files." = "儲存包記錄；設定 › 修復中心可以檢查並修復套件資料庫，而無需刪除您的檔案。";
 "The package manager could not plan this change." = "套件管理器無法計劃此變更。";
 "The passwords do not match." = "兩次輸入的密碼不相符。";
@@ -642,6 +684,7 @@
 "This build has no supported SteamOS manifest." = "此版本沒有受支援的 SteamOS 清單。";
 "This device needs StikDebug's universal.js script. LinuxRunner asks StikDebug for it, then prepares its code region while StikDebug stays attached." = "此裝置需要 StikDebug 的 universal.js 指令碼。LinuxRunner 會向 StikDebug 要求該指令碼，並在 StikDebug 保持連線時準備程式碼區域。";
 "This installation has no Vulkan driver (Frameworks/KosmicKrisp.framework). If you re-signed the app, keep its frameworks when signing." = "此安裝沒有 Vulkan 驅動程式 (Frameworks/KosmicKrisp.framework)。如果您重新簽署了應用程式，請在簽名時保留其框架。";
+"Tight" = "吃緊";
 "To block ads on a device, set its DNS server to this iPhone's Wi-Fi address (Wi-Fi settings › Configure DNS › Manual). Keep Linux Running in Background so it keeps answering." = "若要封鎖裝置上的廣告，請將其 DNS 伺服器設定為此 iPhone 的 Wi-Fi 位址（Wi-Fi 設定 › 設定 DNS › 手動）。讓 Linux 在背景執行，以便它不斷應答。";
 "Touch Gestures" = "觸控手勢";
 "Touch to return" = "觸摸返回";
@@ -650,6 +693,10 @@
 "Transcoding: software (FFmpeg on the CPU). LinuxRunner gives Linux no video hardware, so prefer clients that play your files directly." = "轉碼：軟體（CPU 上的 FFmpeg）。 LinuxRunner 不為 Linux 提供視訊硬件，因此更喜歡直接播放檔案的使用者端。";
 "Transfers stream data up to 512 MiB. Existing names are preserved. Exporting a directory creates a ZIP; links and special files are refused. Save changes before exporting a file that another app is editing." = "傳輸流資料高達 512 MiB。現有名稱將被保留。匯出目錄會建立一個 ZIP；連結和特殊檔案被拒絕。在匯出另一個應用程式正在編輯的文件之前儲存變更。";
 "Try Again" = "再試一次";
+"Turn %@ into an AI workstation, a remote desktop, a web lab, a file server or a retro console, only when you want." = "隨選將 %@ 變成 AI 工作站、遠端桌面、網頁實驗室、檔案伺服器或復古遊戲主機。";
+"Ubuntu Base" = "Ubuntu 基礎系統";
+"Ubuntu base with Pop!_OS's repository and look" = "以 Ubuntu 為基礎，採用 Pop!_OS 的套件庫與外觀";
+"Ubuntu base with Zorin OS's repositories and look" = "以 Ubuntu 為基礎，採用 Zorin OS 的套件庫與外觀";
 "Unavailable" = "無法使用";
 "Unavailable: the folder was moved, its drive is disconnected, or access was revoked. Reconnect it, or remove and add it again." = "不可用：資料夾已移動、其磁碟機已斷開連接或存取權限已撤銷。重新連接，或刪除並重新新增。";
 "Underline" = "底線";
@@ -670,6 +717,7 @@
 "Username" = "使用者名稱";
 "Uses the existing environment, accounts and files. Switching environments takes effect after relaunch." = "使用現有的環境、帳戶和文件。切換環境重啟後生效。";
 "Uses the space under the desktop on iPhone in portrait. It hides while the keyboard is open; landscape and external displays are unchanged." = "以縱向方式使用 iPhone 上桌面下方的空間。當鍵盤開啟時它會隱藏；橫向和外部顯示器保持不變。";
+"Valve SteamFrame image" = "Valve SteamFrame 映像檔";
 "Venus on KosmicKrisp (Metal 4). Experimental" = "KosmicKrisp（金屬 4）上的維納斯。實驗性的";
 "Verified: passed LinuxRunner's automated Mac tests. Partial: works with known gaps. Experimental: works in testing with open issues. Untested: no test evidence yet. Installation uses Debian's package manager in a Linux terminal." = "已驗證：通過了 LinuxRunner 的自動化 Mac 測試。部分：適用於已知的間隙。實驗性：用於測試未解決的問題。未經測試：尚未有測試證據。安裝在 Linux 終端機中使用 Debian 的套件管理器。";
 "View on GitHub" = "在 GitHub 上查看";
@@ -685,6 +733,7 @@
 "What Works for Embedded Development" = "什麼適用於嵌入式開發";
 "When LocalDevVPN is connected, JIT is enabled each time LinuxRunner opens." = "連線到 LocalDevVPN 後，每次開啟 LinuxRunner 時都會啟用 JIT。";
 "Whole home" = "整個家";
+"Windows-like" = "類似 Windows";
 "Wireless Display (AirPlay)…" = "無線顯示 (AirPlay)...";
 "Wireless Linux Desktop" = "無線 Linux 桌面";
 "Working" = "工作";
@@ -695,4 +744,5 @@
 "Your iPhone as a Wi-Fi file server" = "將 iPhone 當作 Wi-Fi 檔案伺服器";
 "Your media library for Plex apps" = "供 Plex 應用程式使用的媒體資料庫";
 "Zorin OS 18 (ARM64)" = "佐林作業系統 18 (ARM64)";
+"zypper · Experimental" = "zypper · 實驗性";
 "~/" = "〜/";

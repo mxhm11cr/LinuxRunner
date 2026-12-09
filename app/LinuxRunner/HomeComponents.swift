@@ -31,7 +31,7 @@ struct HomeStatus: View {
                     if phase == .starting { ProgressView().scaleEffect(0.6).tint(color) }
                     else { Image(systemName: phase == .off ? "power" : "desktopcomputer").font(.system(size: 13, weight: .semibold)).foregroundColor(color) }
                 }
-                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                 Circle().fill(color).frame(width: 7, height: 7)
             }
             .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
@@ -57,7 +57,7 @@ struct HomeTile: View {
             // instead of small icons separated by large gaps.
             HStack(spacing: 12) {
                 icon(size: 44)
-                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
             .padding(12).frame(maxWidth: .infinity)
@@ -67,7 +67,7 @@ struct HomeTile: View {
                 icon(size: 46)
                 // Short titles stay on one line ("App Store"); longer ones use
                 // two ("CPU & Memory", "Task Manager") instead of truncating.
-                Text(title).font(.headline).foregroundColor(.primary).lineLimit(title.count > 10 ? 2 : 1).minimumScaleFactor(0.85)
+                Text(LocalizedStringKey(title)).font(.headline).foregroundColor(.primary).lineLimit(title.count > 10 ? 2 : 1).minimumScaleFactor(0.85)
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
@@ -76,7 +76,7 @@ struct HomeTile: View {
         } else {
             VStack(spacing: 7) {
                 icon(size: 60)
-                Text(title).font(.caption.weight(.medium)).foregroundColor(.primary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(LocalizedStringKey(title)).font(.caption.weight(.medium)).foregroundColor(.primary).lineLimit(1).minimumScaleFactor(0.8)
             }.frame(maxWidth: .infinity)
         }
     }
@@ -391,7 +391,7 @@ struct DesktopChoiceCard: View {
                             }
                         }
                     }
-                    Text(option.detail).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(LocalizedStringKey(option.detail)).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let progress {
                         HStack(spacing: 6) { ProgressView().scaleEffect(0.7); Text(progress).font(.caption).foregroundColor(.secondary).lineLimit(2) }
                     } else if !installed {
@@ -419,7 +419,7 @@ struct DesktopChoiceCard: View {
 struct StatusChip: View {
     let text: String; let color: Color
     var body: some View {
-        Text(text).font(.caption2.weight(.semibold)).foregroundColor(color)
+        Text(LocalizedStringKey(text)).font(.caption2.weight(.semibold)).foregroundColor(color)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(Capsule().fill(color.opacity(0.15)))
     }
@@ -461,8 +461,8 @@ struct CatalogDistributionCard: View {
                 if item.experimental { StatusChip(text: "Experimental", color: .orange) }
             }
             Text(item.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
-            Text(item.summary).font(.caption).foregroundColor(.secondary)
-            Text(item.detail).font(.caption2).foregroundColor(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Text(LocalizedStringKey(item.summary)).font(.caption).foregroundColor(.secondary)
+            Text(LocalizedStringKey(item.detail)).font(.caption2).foregroundColor(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Label(installed ? "Add Another" : "Install", systemImage: installed ? "plus" : "arrow.down.circle")
                 .font(.caption.weight(.semibold)).foregroundColor(.accentColor)
@@ -611,9 +611,9 @@ struct SystemResourcesView: View {
             LRIconTile(symbol: "speedometer", colors: [.indigo, .teal], size: 54)
             VStack(alignment: .leading, spacing: 3) {
                 Text(UIDevice.current.model).font(.headline)
-                Text("\(coreSummary) · \(deviceGB) GB memory").font(.subheadline).foregroundStyle(.secondary)
+                Text(String(format: NSLocalizedString("%@ · %ld GB memory", comment: "Device CPU and memory summary"), coreSummary, deviceGB)).font(.subheadline).foregroundStyle(.secondary)
                 if let allowanceMB {
-                    Text("iOS allows LinuxRunner about \(Self.format(allowanceMB)) now").font(.caption).foregroundStyle(.secondary)
+                    Text(String(format: NSLocalizedString("iOS allows LinuxRunner about %@ now", comment: "Current iOS memory allowance"), Self.format(allowanceMB))).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -622,8 +622,10 @@ struct SystemResourcesView: View {
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
     }
     private var coreSummary: String {
-        performanceCores > 0 && efficiencyCores > 0
-            ? "\(hostCores) cores (\(performanceCores) performance, \(efficiencyCores) efficiency)" : "\(hostCores) CPU cores"
+        if performanceCores > 0 && efficiencyCores > 0 {
+            return String(format: NSLocalizedString("%ld CPU cores (%ld performance, %ld efficiency)", comment: "Device CPU core summary"), hostCores, performanceCores, efficiencyCores)
+        }
+        return String(format: NSLocalizedString("%ld CPU cores", comment: "Device CPU core summary"), hostCores)
     }
 
     // MARK: Memory
@@ -632,7 +634,7 @@ struct SystemResourcesView: View {
         let automatic = memoryMB == 0
         let shown = automatic ? recommendedMB : Int(sliderMB)
         return card(title: "Linux Memory", symbol: "memorychip.fill", colors: [.teal, .blue],
-                    value: automatic ? "Automatic" : Self.format(memoryMB)) {
+                    value: automatic ? Text("Automatic") : Text(Self.format(memoryMB))) {
             Toggle(isOn: Binding(get: { automatic }, set: { on in
                 withAnimation(.easeOut(duration: 0.2)) {
                     if on { memoryMB = 0 } else { sliderMB = Double(recommendedMB); memoryMB = recommendedMB }
@@ -724,14 +726,14 @@ struct SystemResourcesView: View {
     private var cpuCard: some View {
         let automatic = cores == 0
         return card(title: "CPU Cores", symbol: "cpu.fill", colors: [.indigo, .purple],
-                    value: automatic ? "Automatic · \(min(4, hostCores))" : "\(cores) of \(hostCores)") {
+                    value: automatic ? Text("Automatic") : Text("\(cores) / \(hostCores)")) {
             HStack(spacing: 8) {
                 preset("Efficient", symbol: "leaf.fill", value: min(2, hostCores))
                 preset("Balanced", symbol: "dial.medium.fill", value: 0)
                 preset("Performance", symbol: "bolt.fill", value: performanceCores > 0 ? performanceCores : hostCores)
             }
             Stepper(value: Binding(get: { automatic ? min(4, hostCores) : cores }, set: { cores = min(hostCores, max(1, $0)) }), in: 1...hostCores) {
-                Text("Custom: \(automatic ? min(4, hostCores) : cores) cores").font(.subheadline.monospacedDigit())
+                Text(String(format: NSLocalizedString("Custom: %ld cores", comment: "CPU core count adjustment"), automatic ? min(4, hostCores) : cores)).font(.subheadline.monospacedDigit())
             }
             Text("Linux programs start this many worker threads, each on its own core. More cores speed up compiling, rendering and browsers but use more battery and heat. Balanced keeps 4.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -742,8 +744,8 @@ struct SystemResourcesView: View {
         return Button { withAnimation(.easeOut(duration: 0.2)) { cores = value } } label: {
             VStack(spacing: 4) {
                 Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                Text(title).font(.caption.weight(.semibold))
-                Text(value == 0 ? "\(min(4, hostCores)) cores" : "\(value) cores").font(.caption2.monospacedDigit()).opacity(0.8)
+                Text(LocalizedStringKey(title)).font(.caption.weight(.semibold))
+                Text(String(format: NSLocalizedString("%ld cores", comment: "CPU preset core count"), value == 0 ? min(4, hostCores) : value)).font(.caption2.monospacedDigit()).opacity(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 64)
             .foregroundColor(selected ? .white : .primary)
@@ -757,7 +759,7 @@ struct SystemResourcesView: View {
     // MARK: Entitlements
 
     private var entitlementCard: some View {
-        card(title: "Memory Entitlements", symbol: "checkmark.shield.fill", colors: [.green, .mint], value: "") {
+        card(title: "Memory Entitlements", symbol: "checkmark.shield.fill", colors: [.green, .mint], value: Text("")) {
             entitlementRow("Increased Memory Limit", granted: entitlements.increased)
             entitlementRow("Extended Virtual Addressing", granted: entitlements.extended)
             Text(entitlements.increased || entitlements.extended
@@ -777,13 +779,13 @@ struct SystemResourcesView: View {
 
     // MARK: Helpers
 
-    private func card<Content: View>(title: String, symbol: String, colors: [Color], value: String, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(title: String, symbol: String, colors: [Color], value: Text, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 LRIconTile(symbol: symbol, colors: colors)
-                Text(title).font(.headline)
+                Text(LocalizedStringKey(title)).font(.headline)
                 Spacer()
-                Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                value.font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
             }
             content()
         }
@@ -852,7 +854,7 @@ struct LRCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 LRIconTile(symbol: symbol, colors: colors)
-                Text(title).font(.headline)
+                Text(LocalizedStringKey(title)).font(.headline)
                 Spacer()
                 if let value { Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1) }
             }
@@ -910,7 +912,7 @@ struct LRMoreInfo<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             Button { withAnimation(.easeOut(duration: 0.2)) { open.toggle() } } label: {
                 HStack(spacing: 4) {
-                    Text(title).font(.footnote.weight(.semibold))
+                    Text(LocalizedStringKey(title)).font(.footnote.weight(.semibold))
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold)).rotationEffect(.degrees(open ? 180 : 0))
                 }.foregroundColor(.accentColor)
             }.buttonStyle(.plain)
@@ -924,7 +926,7 @@ struct LRNavRow: View {
         HStack(spacing: 12) {
             LRIconTile(symbol: symbol, colors: colors, size: 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                 if let subtitle { Text(subtitle).font(.caption).foregroundColor(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)

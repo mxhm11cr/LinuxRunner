@@ -94,7 +94,7 @@ LinuxRunner 透過自訂指令直譯器、可選的 JIT 引擎與 Linux 相容�
 
 **DeX 模式**可將 Linux 桌面顯示在相容的外接螢幕上。你可以使用鍵盤和滑鼠，也可以把 iPhone 當成觸控板。這是 LinuxRunner 自己的桌面整合與 ARM64 執行環境，與 Android 或 Samsung DeX 無關。
 
-1. 使用裝置支援的轉接器或連接線連接相容螢幕。若使用 AirPlay，請從 **iOS 控制中心 → 螢幕鏡像輸出**連接相容接收器。
+1. 使用裝置支援的轉接器或連接線，將相容顯示器接上裝置。若使用 AirPlay，請在 **iOS 控制中心 → 螢幕鏡像輸出**中選取相容的接收裝置。
 2. 開啟 **設定 → 裝置 → 外接桌面輸出**。
 3. 選擇 **首頁 → 開啟桌面**（或 **繼續桌面**）。
 4. 在檢視器中開啟 **桌面 → 將 iPhone 作為觸控板**。分離的外接畫面與桌面影格準備就緒後，控制功能才會啟用。
@@ -102,7 +102,7 @@ LinuxRunner 透過自訂指令直譯器、可選的 JIT 引擎與 Linux 相容�
 
 使用 **桌面 → 桌面設定… → 顯示器**調整縮放，或開啟 **解析度與檢視器偏好設定**。來賓系統的解析度會在下次啟動桌面時套用；檢視器縮放則會立即生效。預設桌面尺寸為 960 × 540。
 
-AirPlay 接收器的行為各有不同。一般螢幕鏡像會在兩邊顯示相同影像，無法讓手機成為獨立的控制畫面。這是單一 Linux 桌面輸出，不是多個延伸的來賓螢幕。不支援僅提供 Miracast 的接收器。[顯示與輸入指南](docs/NETWORKING_AND_DISPLAYS.md)
+AirPlay 接收器的行為各有不同。一般螢幕鏡像會讓兩邊顯示相同畫面，無法讓手機成為獨立的控制畫面。LinuxRunner 只會輸出一個 Linux 桌面，不會建立多個延伸桌面。不支援僅相容 Miracast 的接收器。[顯示與輸入指南](docs/NETWORKING_AND_DISPLAYS.md)
 
 ## 1.1.3 版功能
 
@@ -114,14 +114,14 @@ AirPlay 接收器的行為各有不同。一般螢幕鏡像會在兩邊顯示相
 | **伺服器模式（24/7）** | 讓 iPhone 持續提供服務：保持螢幕喚醒、Linux 在背景執行、重新開啟後重啟服務，並提供防烙印螢幕保護程式。 |
 | **模式** | Agent Mode（Claude Code、Codex、OpenCode）、RDP、SSH、Liftoff、Pocket Cloud（SMB/WebDAV NAS）、Tailscale 與 Arcadia。 |
 | **Linux 桌面** | LinuxRunner Desktop、Xfce、LXQt、MATE、Cinnamon、Budgie、GNOME、COSMIC、i3、Enlightenment、Wayfire、Hyprland 與 KDE Plasma（實際可用項目依發行版而異）。 |
-| **選用 ARM64 JIT** | iOS 允許時可進行原生轉譯。新增 **內建 JIT**，可在 app 內啟用（iOS 27 支援裝置配對），並修正自我修改程式碼；直譯器仍可使用。 |
+| **選用 ARM64 JIT** | iOS 允許時可進行原生轉譯。新增 **內建 JIT**，可在 App 內啟用（iOS 27 支援裝置配對），並修正自我修改程式碼；直譯器仍可使用。 |
 | **新 Linux 發行版 · 實驗性** | **NixOS 26.05、Manjaro ARM、openSUSE Tumbleweed 與 Gentoo**加入 Debian、Arch Linux ARM、Fedora、Ubuntu、Pop!_OS、Zorin OS、Void、Kali、Alpine 與 SteamOS ARM64。 |
 
 ## 支援的裝置與需求
 
 LinuxRunner 支援 ARM64 iPhone 與 iPad 的版面、觸控輸入、硬體鍵盤及相容指標裝置。**維護者已在實體 iPad 上測試。** 較大的視窗可為終端機與 Linux 應用程式提供更多空間，並支援檢視器尺寸、旋轉與鍵盤快速鍵。
 
-| | 最低建議 | 建議配置 |
+| | 最低建議 | 建議規格 |
 | --- | --- | --- |
 | 裝置 | iPhone 6s 或更新機型，或相容的 iPad/裝置 | iPhone 12 Pro 或更新機型，或記憶體較大的相容裝置 |
 | RAM | 至少 2 GB | 至少 6 GB |
@@ -140,41 +140,41 @@ LinuxRunner 支援 ARM64 iPhone 與 iPad 的版面、觸控輸入、硬體鍵盤
 | **Ubuntu 24.04 ARM64** | <code>apt</code>、<code>dpkg</code> | Ubuntu GNOME、Xfce、MATE、Cinnamon、Budgie、i3 | Ubuntu 基底 |
 | **Zorin OS 18** | <code>apt</code>、<code>dpkg</code> | Zorin Desktop（預設）、Xfce | Ubuntu 基底，使用 Zorin OS 軟體庫、佈景主題與桌布 |
 | **Pop!_OS 24.04** | <code>apt</code>、<code>dpkg</code> | Xfce（預設）；COSMIC 為實驗性 | Ubuntu 基底，包含 System76 的軟體庫與外觀 |
-| **Void Linux** | <code>xbps</code> | Xfce | 獨立且輕量的滾動更新發行版 |
+| **Void Linux** | <code>xbps</code> | Xfce | 獨立且輕量的 rolling release |
 | **Arch Linux ARM** | <code>pacman</code> | LinuxRunner Desktop、LXQt、Enlightenment、KDE Plasma、Wayfire；Hyprland 為實驗性 | 建議用於較新套件；支援 Vulkan/Zink |
 | **Fedora Linux 44 ARM64** | <code>dnf</code>、<code>rpm</code> | 輕量 GTK/X11 桌面、KDE Plasma | 官方使用者空間映像；支援 Vulkan/Zink。音訊尚未完成驗證 |
 | **Kali Linux 2026.3 ARM64** | <code>apt</code>、<code>dpkg</code> | Xfce，可選安裝標準工具集 | 官方根檔案系統；大型工具集安裝較久 |
 | **Alpine Linux 3.24 ARM64** | <code>apk</code> | 有限 | 精簡的終端機環境 |
 | **NixOS 26.05 · 新功能 · 實驗性** | <code>nix</code> | Xfce | 真正的 NixOS 與 Nix 套件管理工具；支援 Vulkan/Zink |
 | **Manjaro ARM · 新功能 · 實驗性** | <code>pacman</code> | Arch 桌面環境 | Manjaro 軟體庫；支援 Vulkan/Zink |
-| **openSUSE Tumbleweed · 新功能 · 實驗性** | <code>zypper</code> | Xfce | openSUSE 滾動更新版本；支援 Vulkan/Zink |
+| **openSUSE Tumbleweed · 新功能 · 實驗性** | <code>zypper</code> | Xfce | openSUSE rolling release；支援 Vulkan/Zink |
 | **Gentoo · 新功能 · 實驗性** | <code>emerge</code> | 終端機 | 預先建置的二進位套件 |
 | **SteamOS ARM64 · 實驗性** | <code>pacman</code>（僅供檢視） | Plasma X11 | 由 Valve 復原映像安裝，詳情見下文 |
 
 **Fedora KDE Plasma** 已在維護者的 iPhone 上執行。受管理的 Plasma 工作階段可使用虛擬 GPU 合成；應用程式會自行選擇繪圖路徑，滑鼠停在 Plasma 選單上時仍可能很慢。
 
-**Kali Linux** 提供正當開發、診斷與經授權安全研究使用。由於沒有 Linux 核心或 systemd，因此不支援 Wi-Fi 監控模式、USB 無線網卡、原始封包擷取與核心模組。
+**Kali Linux** 適用於一般開發、診斷與經授權的安全研究。由於沒有 Linux 核心或 systemd，因此不支援 Wi-Fi 監聽模式、USB 無線網路介面卡、原始封包擷取與核心模組。
 
-**SteamOS ARM64** 是實驗性環境，不代表官方支援 SteamOS。前往 **發行版 → SteamOS ARM64 → 安裝**會下載 Valve 的 SteamFrame 復原映像（4.07 GB）、驗證並安裝其 ARM64 系統。安裝期間需要約 19.4 GB 可用空間，完成後約佔 8.9 GB。不支援 Steam 用戶端、gamescope、Vulkan 或 Windows 遊戲。[SteamOS 詳情](docs/STEAMOS.md)
+**SteamOS ARM64** 是實驗性環境，不代表官方支援 SteamOS。前往 **發行版 → SteamOS ARM64 → 安裝**會下載 Valve 的 SteamFrame 復原映像檔（4.07 GB）、驗證並安裝 ARM64 系統。安裝期間需要約 19.4 GB 可用空間，完成後約佔 8.9 GB。不支援 Steam 用戶端、gamescope、Vulkan 或 Windows 遊戲。[SteamOS 詳情](docs/STEAMOS.md)
 
 ## 安裝
 
 1. 從 [GitHub Releases](https://github.com/mxhm11cr/LinuxRunner/releases) 下載 LinuxRunner IPA。
 2. 使用你選擇且相容的 IPA 側載工具安裝，例如 Sideloadly 或 AltStore Classic。
 3. 在 iPhone 或 iPad 上開啟 LinuxRunner。
-4. 開啟 **發行版**，選擇要在 app 內安裝的 Linux 發行版。
+4. 開啟 **發行版**，選擇要在 App 內安裝的 Linux 發行版。
 
-IPA 必須依所使用的安裝方式進行簽署或佈建。工具相容性、帳號要求與簽署更新期限各不相同。**安裝或使用 LinuxRunner 不需要 JIT。** 更新前請備份重要檔案，並保留原有 app 身分與儲存空間設定。[簽署與下載驗證](docs/INSTALLATION.md)
+IPA 必須依所使用的安裝方式進行簽署或佈建。工具相容性、帳號要求與簽署更新期限各不相同。**安裝或使用 LinuxRunner 不需要 JIT。** 更新前請備份重要檔案，並保留原有 App 身分與儲存空間設定。[簽署與下載驗證](docs/INSTALLATION.md)
 
 <a id="開始使用"></a>
 ## 開始使用
 
-安裝 IPA 只會安裝 app。**在 LinuxRunner 裡安裝 Linux 發行版是另一個步驟。**
+安裝 IPA 只會安裝 App。**在 LinuxRunner 裡安裝 Linux 發行版是另一個步驟。**
 
 1. 開啟 **發行版**，找到 **新增發行版**。
 2. 點選所需發行版旁的 **安裝**。桌面用途可選 Debian 或 Arch；Alpine 則是精簡的終端機環境。
-3. 查看儲存空間與下載資訊，再點選發行版的安裝按鈕。
-4. 設定根檔案系統時，請讓 app 保持開啟。若出現 **重新啟動 LinuxRunner** 提示，請依指示操作；重新開啟後設定會繼續。
+3. 檢視儲存空間與下載資訊，再點選發行版的安裝按鈕。
+4. 設定根檔案系統時，請讓 App 保持開啟。若出現 **重新啟動 LinuxRunner** 提示，請依指示操作；重新開啟後設定會繼續。
 5. 在 **你的帳號**中建立或選擇一般 Linux 使用者。若要安裝套件，請啟用 **管理員（可使用 sudo）**。
 6. 畫面提供 **桌面元件**時可一併安裝，或選擇 **稍後**只使用終端機。桌面是選用功能。
 7. 在首頁選擇 **終端機**或 **開啟桌面**。**繼續桌面**可重新連線至現有工作階段。
@@ -202,7 +202,7 @@ IPA 必須依所使用的安裝方式進行簽署或佈建。工具相容性、�
 | 8 GB | 4 GB |
 | 12 GB 以上 | 8 GB |
 
-變更會在下次啟動 LinuxRunner 時套用：請從多工畫面完全關閉 app，再重新開啟。若應用程式記憶體不足，請調高 **Linux 記憶體**；若 iOS 在背景關閉 LinuxRunner，請調低設定。**首頁 → 工作管理員**可查看 Linux 程序的 CPU 與記憶體用量。
+變更會在下次啟動 LinuxRunner 時套用：請從多工畫面完全關閉 App，再重新開啟。若 Linux 應用程式記憶體不足，請調高 **Linux 記憶體**；若 iOS 在背景關閉 LinuxRunner，請調低設定。**首頁 → 工作管理員**可檢視 Linux 行程的 CPU 與記憶體用量。
 
 ## 選擇桌面環境
 
@@ -231,7 +231,7 @@ Hyprland 仍在最佳化中。首次啟動偶爾會顯示錯誤；若出現 **�
 
 支援的 Linux 應用程式與合成器因此可使用 Apple GPU。這與僅以 Metal 呈現檢視器畫面不同，也不會加速所有應用程式或圖形 API。
 
-**查看繪圖器：**開啟 **設定 → 圖形 → Linux GPU**，查看目前使用的繪圖器。**設定 → 圖形 → 應用程式**可選擇 OpenGL 應用程式的繪圖方式：建議使用 **GPU（Metal）**；支援時也可選擇 **Vulkan（Zink）**；疑難排解時可改用 **軟體（Mesa）**。**自動**會在 Linux 啟動時啟用虛擬 GPU；若啟動失敗，LinuxRunner 會改用軟體繪圖並說明原因。變更設定後，請完全關閉再重新開啟 LinuxRunner。仍可選擇 **軟體繪圖**以確保相容性，但處理高負載圖形工作時可能明顯較慢。
+**檢視繪圖器：**開啟 **設定 → 圖形 → Linux GPU**，檢視目前使用的繪圖器。**設定 → 圖形 → 應用程式**可選擇 OpenGL 應用程式的繪圖方式：建議使用 **GPU（Metal）**；支援時也可選擇 **Vulkan（Zink）**；疑難排解時可改用 **軟體（Mesa）**。**自動**會在 Linux 啟動時啟用虛擬 GPU；若啟動失敗，LinuxRunner 會改用軟體繪圖並說明原因。變更設定後，請完全關閉再重新開啟 LinuxRunner。仍可選擇 **軟體繪圖**以確保相容性，但處理高負載圖形工作時可能明顯較慢。
 
 <p align="center"><a href="assets/screenshots/applications/freecad-metal-iphone.jpg"><img src="assets/screenshots/applications/freecad-metal-iphone.jpg" alt="iPhone 上 LinuxRunner 使用 Metal GPU 執行 FreeCAD" width="280"></a></p>
 
@@ -252,7 +252,7 @@ Blender 4 和 5 可在 Apple GPU 上繪製檢視區。LinuxRunner 的 Mesa/Metal
 
 ## Vulkan 與 OpenGL 4.6 · 實驗性功能
 
-LinuxRunner 可為 Linux 應用程式提供 **Vulkan 1.4**：發行版內的 Mesa **Venus** 驅動程式會透過 LinuxRunner 虛擬 GPU，將 Vulkan 指令送至 app 內建的 **KosmicKrisp**（Mesa 的 Metal Vulkan 驅動程式）。此外，Mesa **Zink** 驅動程式可在 Vulkan 上執行 OpenGL 應用程式，提供 **OpenGL 4.6**。
+LinuxRunner 可為 Linux 應用程式提供 **Vulkan 1.4**：發行版內的 Mesa **Venus** 驅動程式會透過 LinuxRunner 虛擬 GPU，將 Vulkan 指令送至 App 內建的 **KosmicKrisp**（Mesa 的 Metal Vulkan 驅動程式）。此外，Mesa **Zink** 驅動程式可在 Vulkan 上執行 OpenGL 應用程式，提供 **OpenGL 4.6**。
 
 **Linux Vulkan → Mesa Venus → virtio-gpu → virglrenderer（Venus）→ KosmicKrisp → Apple Metal**
 
@@ -270,19 +270,19 @@ LinuxRunner 可為 Linux 應用程式提供 **Vulkan 1.4**：發行版內的 Mes
 ### 運作方式
 
 - **使用上游原版軟體。** 每種模式都會在目前 Linux 環境中安裝專案原版建置（官方 ARM64 版本或發行版套件），不是模擬畫面，也沒有雲端中繼服務。
-- **以你的 Linux 使用者身分執行。** 服務會以你使用的 Linux 帳號啟動（Pi-hole 為了 DNS 連接埠會以 root 執行），資料放在家目錄，例如 <code>~/.local/share/audiobookshelf</code>。媒體與檔案會保存在一般資料夾（<code>~/Media</code>、<code>~/Audiobooks</code>、<code>~/Sync</code>、<code>~/Projects</code>），可從 **檔案 → LinuxRunner**存取，或將模式指向掛載在 <code>/mnt/…</code> 的外接磁碟。
+- **以你的 Linux 使用者身分執行。** 服務會以你的 Linux 帳號啟動（Pi-hole 為了使用 DNS 連接埠會以 root 執行），資料會儲存在家目錄，例如 <code>~/.local/share/audiobookshelf</code>。媒體與檔案會儲存在一般資料夾（<code>~/Media</code>、<code>~/Audiobooks</code>、<code>~/Sync</code>、<code>~/Projects</code>），可從 **檔案 → LinuxRunner**存取，或將模式設為使用掛載在 <code>/mnt/…</code> 的外接磁碟。
 - **透過 Wi-Fi 連線。** 每張資訊卡會顯示兩個位址：此 iPhone 上使用的 <code>http://localhost:連接埠</code>，以及同一網路其他裝置使用的 <code>http://&lt;iPhone Wi-Fi 位址&gt;:連接埠</code>，並提供 QR Code。產生的密碼會顯示在資訊卡上，直到你解除安裝為止。
 - **從任何地方私密連線。** 安裝 **Tailscale** 後，其他 Tailscale 裝置就能端對端加密連線至所有執行中的模式，iPhone 不需要 VPN 設定檔。
-- **即時狀態。** 查看執行中/已停止/錯誤狀態、CPU 使用量與記錄（位於「桌面報告」）。**停止**、**重新啟動**與**解除安裝**都會保留資料；解除安裝只會移除伺服器程式。
-- **背景執行。** iOS 會暫停未顯示於畫面的 app。請開啟 **設定 → 一般 → 在背景保持 Linux 執行**（使用粗略定位工作階段，之後不會保留位置資料；iOS 會顯示狀態指示），或使用下方的 **伺服器模式**。
+- **即時狀態。** 檢視執行中、已停止或錯誤狀態、CPU 使用量與記錄（位於「桌面報告」）。**停止**、**重新啟動**與**解除安裝**都會保留資料；解除安裝只會移除伺服器程式。
+- **背景執行。** iOS 會暫停未顯示於畫面的 App。請開啟 **設定 → 一般 → 在背景保持 Linux 執行**（使用粗略定位工作階段，之後不會保留位置資料；iOS 會顯示狀態指示），或使用下方的 **伺服器模式**。
 
 ### 自架服務
 
 | 服務 | 連接埠 | 功能 |
 | --- | --- | --- |
-| **Jellyfin** | 8096 | 將 <code>~/Media</code> 中的電影、影集與音樂串流至 Jellyfin app 和瀏覽器。轉碼由 CPU 執行，因此直接播放效果最佳。適用於 Debian/Ubuntu 系列。 |
-| **Plex Media Server** | 32400 | Plex 官方 ARMv8 伺服器（需要免費 Plex 帳號）；先從此 iPhone 認領一次，之後 Plex app 就能在 Wi-Fi 網路找到伺服器。 |
-| **Audiobookshelf** | 13378 | 有播放進度同步的有聲書與 Podcast，Audiobookshelf iPhone/Android app 可連線使用。現在約 30 秒即可啟動（安裝時會下載 FFmpeg，僅需一次）。 |
+| **Jellyfin** | 8096 | 將 <code>~/Media</code> 中的電影、影集與音樂串流至 Jellyfin App 和瀏覽器。轉碼由 CPU 執行，因此直接播放效果最佳。適用於 Debian/Ubuntu 系列。 |
+| **Plex Media Server** | 32400 | Plex 官方 ARMv8 伺服器（需要免費 Plex 帳號）；先從此 iPhone 認領一次，之後 Plex App 就能在 Wi-Fi 網路找到伺服器。 |
+| **Audiobookshelf** | 13378 | 有播放進度同步的有聲書與 Podcast，Audiobookshelf iPhone/Android App 可連線使用。現在約 30 秒即可啟動（安裝時會下載 FFmpeg，僅需一次）。 |
 | **Code Server** | 8090 | 在此 iPhone 或電腦的 Safari 中使用 VS Code，開啟 <code>~/Projects</code>；需要密碼。擴充功能來自 Open VSX。 |
 | **File Browser** | 8082 | 在任何瀏覽器上上傳、下載、編輯與分享 Linux 檔案；管理員密碼會顯示在資訊卡上。 |
 | **Syncthing** | 8384 | 將 <code>~/Sync</code>（或任意資料夾）與電腦同步；網頁介面使用自動產生的密碼保護。 |
@@ -296,18 +296,18 @@ LinuxRunner 可為 Linux 應用程式提供 **Vulkan 1.4**：發行版內的 Mes
 | **RDP Mode** | 透過連接埠 3389，將目前開啟的桌面分享給 Windows、Mac/iPad/Android 上的 Windows App 或 Remmina 等遠端桌面用戶端，並使用每個工作階段各自的密碼。 |
 | **SSH Mode** | 透過連接埠 2222 提供 OpenSSH，可用於終端機、VS Code Remote-SSH、scp、rsync 與 SFTP；使用 Linux 使用者密碼登入（禁止 root 登入）。 |
 | **Liftoff** | 提供 Python、Node.js 與 git；透過 QR Code 在連接埠 8080 提供 <code>~/Sites</code>。任何監聽 <code>0.0.0.0</code> 的開發伺服器也能透過相同方式連線。 |
-| **Pocket Cloud** | 將 iPhone 變成 Wi-Fi NAS：透過連接埠 8081 提供 SMB（Finder、Windows 檔案總管、「檔案」app）與 WebDAV，並使用固定的使用者名稱與密碼。 |
+| **Pocket Cloud** | 將 iPhone 變成 Wi-Fi NAS：透過連接埠 8081 提供 SMB（Finder、Windows 檔案總管、「檔案」App）與 WebDAV，並使用固定的使用者名稱與密碼。 |
 | **Tailscale** | 以使用者空間模式將 iPhone 加入你的 tailnet，讓所有執行中的模式都能從任何地方連線。 |
 | **Arcadia** | 提供 RetroArch 與經典主機核心；可用藍牙控制器或鍵盤在桌面上遊玩（請自行準備合法取得的遊戲）。 |
 
 ### 伺服器模式（24/7）
 
-自架服務清單頂端的 **伺服器模式**會將持續連接充電器的 iPhone 設定為家庭伺服器：
+自架服務清單頂端的 **伺服器模式**會將持續接上電源的 iPhone 設定為家庭伺服器：
 
-- **保持運作：** LinuxRunner 開啟時保持螢幕喚醒（iOS 不會暫停正在畫面上執行的 app），並啟用「在背景保持 Linux 執行」，供你離開 app 後使用。
+- **保持運作：** LinuxRunner 開啟時保持螢幕喚醒（iOS 不會暫停正在畫面上執行的 App），並啟用「在背景保持 Linux 執行」，供你離開 App 後使用。
 - **自動恢復：** LinuxRunner 重新開啟後，先前正在執行的服務會在 Linux 啟動後依序自動恢復。
-- **防烙印：** 螢幕閒置 1、2、5 或 10 分鐘後，會以最低亮度顯示黑色螢幕保護程式，內容包括昏暗時鐘、執行中的服務、Wi-Fi 位址、電池與溫度；每 20 秒移動一次，避免固定像素持續亮著。點一下即可返回。
-- **監控裝置：** 顯示電池電量、充電狀態與溫度狀態；拔除充電器時會發出提醒。
+- **防烙印：** 螢幕閒置 1、2、5 或 10 分鐘後，會以最低亮度顯示黑色螢幕保護程式，內容包括低亮度時鐘、執行中的服務、Wi-Fi 位址、電池與溫度；畫面每 20 秒移動一次，避免 OLED 螢幕的固定像素持續亮著。點一下即可返回。
+- **裝置狀態：** 顯示電池電量、充電狀態與溫度；拔除充電器時會發出提醒。
 
 讓手機長時間插電的小技巧：開啟 **iOS 設定 → 電池 → 充電 → 80% 上限**（或最佳化電池充電）、保持低溫並盡量取下保護殼、優先使用 Wi-Fi，並透過 **引導使用模式**讓 LinuxRunner 保持在畫面上。
 
@@ -317,20 +317,20 @@ LinuxRunner 可為 Linux 應用程式提供 **Vulkan 1.4**：發行版內的 Mes
 
 ### 1.1.3 新功能：內建 JIT
 
-現在 LinuxRunner 可**直接在 app 中啟用 JIT，不必開啟其他 app**。app 內的小型輔助程式會執行 StikDebug 過去負責的工作：透過 LocalDevVPN 與 iOS 開發者服務通訊、掛載 Apple Developer Disk Image 並連接至 LinuxRunner；LinuxRunner 接著會確認 JIT 確實可用後才回報啟用狀態。
+現在 LinuxRunner 可**直接在 App 中啟用 JIT，不必開啟其他 App**。App 內的小型輔助程式會執行 StikDebug 過去負責的工作：透過 LocalDevVPN 與 iOS 開發者服務通訊、掛載 Apple Developer Disk Image 並連線至 LinuxRunner；LinuxRunner 接著會確認 JIT 確實可用後才回報啟用狀態。
 
 開啟 **設定 → JIT**（位於「圖形與效能」下方），依照 **內建 JIT** 資訊卡操作：
 
 1. **與這支 iPhone 配對一次。**
-   - **iOS 27 及更新版本：不需要電腦。** 點選 **在此裝置上配對**，再開啟 **iOS 設定 → 隱私權與安全性 → 開發者模式**，點選 **配對裝置**，選擇 **LinuxRunner** 並輸入 LinuxRunner 顯示的代碼。配對會自動儲存。
+   - **iOS 27 及更新版本：不需要電腦。** 點選 **在此裝置上配對**，再開啟 **iOS 設定 → 隱私權與安全性 → 開發者模式**，點選 **配對裝置**，選擇 **LinuxRunner** 並輸入 LinuxRunner 顯示的配對碼。配對資訊會自動儲存。
    - **較舊的 iOS 版本：**使用電腦建立一次配對檔（jitterbugpair 或 iloader），或從 SideStore 匯出，然後點選 **匯入配對檔**。
-   - 配對資料會保存在你的裝置上。
+   - 配對資料會儲存在你的裝置上。
 2. 從 App Store 安裝 **LocalDevVPN**，並在 Wi-Fi 上連線。iOS 開發者服務會透過 LocalDevVPN 存取，不會有資料離開 iPhone。
 3. 若 iOS 顯示提示，請在 **iOS 設定 → 隱私權與安全性**中開啟 **開發者模式**。
 4. 點選 **檢查設定**，再點選 **啟用 JIT**。首次檢查會下載 Apple Developer Disk Image（約 20 MB）。完成後資訊卡會顯示 **JIT 已啟用**。
 5. 可選擇開啟 **啟動時啟用**：每次開啟 LinuxRunner 時，只要 LocalDevVPN 已連線就會啟用 JIT。
 
-需求：iOS 17.4 或更新版本的 iPhone/iPad；簽署 IPA 時必須保留 app 擴充功能（JIT 輔助程式屬於其中之一）。內建 JIT 無法在 LiveContainer 中使用；請改用 StikDebug。
+需求：iOS 17.4 或更新版本的 iPhone/iPad；簽署 IPA 時必須保留 App 延伸功能（JIT 輔助程式屬於其中之一）。內建 JIT 無法在 LiveContainer 中使用；請改用 StikDebug。
 
 ### 或改用 StikDebug
 
@@ -393,9 +393,9 @@ ip route</code></pre>
 
 1. 載入器會對映 ARM64 Linux ELF 可執行檔與共享程式庫。
 2. 直譯器會執行支援的 ARM64 指令；平台允許時，可選擇 JIT 轉譯程式區塊。
-3. 相容層會實作 Linux 系統呼叫、程序/執行緒行為、訊號、記憶體對映與檔案系統中繼資料。
+3. 相容層會實作 Linux 系統呼叫、行程／執行緒行為、訊號、記憶體對映與檔案系統中繼資料。
 4. 每個環境各自提供來賓檔案系統與 Linux 套件；通訊端使用主機網路 API。
-5. X11 工作階段使用 Xvfb/x11vnc。支援的 Wayland 合成器可透過 LinuxRunner 的虛擬顯示/繪圖裝置執行，並將顯示與輸入轉送至 app 檢視器和外接顯示場景。
+5. X11 工作階段使用 Xvfb/x11vnc。支援的 Wayland 合成器可透過 LinuxRunner 的虛擬顯示／繪圖裝置執行，並將顯示與輸入轉送至 App 檢視器和外接顯示器。
 
 此架構結合**指令直譯/轉譯與使用者空間相容性**，不是硬體虛擬化，也不是完整系統核心模擬。[架構](docs/ARCHITECTURE.md)
 
@@ -405,7 +405,7 @@ ip route</code></pre>
 - 系統呼叫、圖形與應用程式支援仍不完整。大型桌面可能超出裝置記憶體或溫度限制。
 - Hyprland、Wayfire、KDE Plasma 與 Metal 後端仍有實驗性路徑；桌面與發行版組合會影響相容性。
 - JIT 取決於平台權限；仍可使用軟體繪圖與直譯器執行。
-- iOS/iPadOS 可能會暫停或終止 LinuxRunner。點選 **完成**會讓工作階段在 app 中繼續執行；若 app 被終止，Linux 程序也會結束。已儲存檔案會保留。
+- iOS/iPadOS 可能會暫停或終止 LinuxRunner。點選 **完成**會讓工作階段在 App 中繼續執行；若 App 被終止，Linux 行程也會結束。已儲存的檔案會保留。
 - 來賓帳號與權限屬於相容性功能，不是用來隔離不受信任軟體的安全邊界。
 
 [相容性](docs/COMPATIBILITY.md) · [已知限制](docs/KNOWN_LIMITATIONS.md) · [安全性](SECURITY.md)

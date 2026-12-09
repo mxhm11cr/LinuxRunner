@@ -201,8 +201,8 @@ struct ModesView: View {
             HStack(spacing: 12) {
                 LRIconTile(symbol: mode.symbol, colors: mode.colors, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.title).font(.headline)
-                    Text(mode.tagline).font(.caption).foregroundColor(.secondary)
+                    Text(LocalizedStringKey(mode.title)).font(.headline)
+                    Text(LocalizedStringKey(mode.tagline)).font(.caption).foregroundColor(.secondary)
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 5) {

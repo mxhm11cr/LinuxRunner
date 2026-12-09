@@ -10,6 +10,9 @@
   <a href="LICENSE.md"><img src="assets/branding/license-badge.svg" alt="GPL-3.0-covered application"></a>
 </p>
 <p align="center">
+  <a href="README.zh-TW.md">繁體中文</a> · English
+</p>
+<p align="center">
   <a href="https://github.com/mxhm11cr/LinuxRunner/releases">Download</a> ·
   <a href="#getting-started">Get started</a> ·
   <a href="docs/releases/v1.1.3.md">What's new in 1.1.3</a> ·

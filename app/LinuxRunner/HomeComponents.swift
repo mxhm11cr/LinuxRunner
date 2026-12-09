@@ -479,7 +479,7 @@ struct SettingsLabel: View {
     init(_ title: String, _ symbol: String, _ color: Color) { self.title = title; self.symbol = symbol; self.color = color }
     var body: some View {
         Label {
-            Text(title)
+            Text(LocalizedStringKey(title))
         } icon: {
             RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color)
                 .frame(width: 29, height: 29)
@@ -877,8 +877,8 @@ struct LRChoiceList: View {
                             .frame(width: 34, height: 34)
                             .background(Circle().fill(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.accentColor.opacity(0.14))))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(choice.title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
-                            Text(choice.subtitle).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(LocalizedStringKey(choice.title)).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                            Text(LocalizedStringKey(choice.subtitle)).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title3)
@@ -897,7 +897,7 @@ struct LRChoiceList: View {
 struct LRStatusPill: View {
     let text: String; let color: Color
     var body: some View {
-        Text(text).font(.caption2.weight(.semibold)).lineLimit(1)
+        Text(LocalizedStringKey(text)).font(.caption2.weight(.semibold)).lineLimit(1)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .foregroundColor(color).background(Capsule().fill(color.opacity(0.15)))
     }
@@ -1131,7 +1131,7 @@ struct UpdatesView: View {
     }
     private func versionColumn(_ label: String, _ value: String) -> some View {
         VStack(spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(LocalizedStringKey(label)).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.subheadline.weight(.semibold).monospacedDigit())
         }
     }
@@ -1153,19 +1153,20 @@ struct UpdatesView: View {
     }
     private var statusTitle: String {
         switch updates.state {
-        case .available: return "LinuxRunner \(updates.release?.version ?? "") is available"
-        case .upToDate: return "LinuxRunner is up to date"
-        case .checking: return "Checking GitHub Releases"
-        case .failed: return "Could not check for updates"
-        case .idle: return "Updates"
+        case .available:
+            return String(format: NSLocalizedString("LinuxRunner %@ is available", comment: "Update status with version"), updates.release?.version ?? "")
+        case .upToDate: return NSLocalizedString("LinuxRunner is up to date", comment: "Update status")
+        case .checking: return NSLocalizedString("Checking GitHub Releases", comment: "Update status")
+        case .failed: return NSLocalizedString("Could not check for updates", comment: "Update status")
+        case .idle: return NSLocalizedString("Updates", comment: "Update page title")
         }
     }
     private var statusDetail: String {
         switch updates.state {
         case .failed(let reason): return reason
-        case .available: return "Install it with the same tool you used for LinuxRunner. Your settings and Linux distributions stay as they are."
-        case .upToDate: return "You have the latest release."
-        default: return "Releases come from LinuxRunner's GitHub page."
+        case .available: return NSLocalizedString("Install it with the same tool you used for LinuxRunner. Your settings and Linux distributions stay as they are.", comment: "Update instructions")
+        case .upToDate: return NSLocalizedString("You have the latest release.", comment: "Update status detail")
+        default: return NSLocalizedString("Releases come from LinuxRunner's GitHub page.", comment: "Update source")
         }
     }
     private func installCard(_ release: UpdateChecker.Release) -> some View {

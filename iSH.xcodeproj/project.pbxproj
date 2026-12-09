@@ -21,6 +21,8 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+		DDAA00000000000000000001 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = DDAA00000000000000000003 /* Localizable.strings */; };
+		DDAA00000000000000000006 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = DDAA00000000000000000005 /* InfoPlist.strings */; };
 		1C1100000000000000000C02 /* lr_zstd_decompress.c in Sources */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000C02; };
 		1C1100000000000000000C01 /* steamos_image.c in Sources */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000C01; };
         1A13000000000000000000C1 /* CaptureCleanupUITests.m in Sources */ = {isa = PBXBuildFile; fileRef = 1A14000000000000000000C1; };
@@ -573,6 +575,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		DDAA00000000000000000002 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		DDAA00000000000000000004 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		1C1200000000000000000C02 /* lr_zstd_decompress.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = deps/zstd/lr_zstd_decompress.c; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000C01 /* steamos_image.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tools/steamos_image.c; sourceTree = SOURCE_ROOT; };
         1A14000000000000000000C1 /* CaptureCleanupUITests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = app/UITests/CaptureCleanupUITests.m; sourceTree = SOURCE_ROOT; };
@@ -1342,6 +1346,8 @@
 				BB792B5C1F96D90D00FFB7A4 /* Assets.xcassets */,
 				BB1B9A4123A5E92A00414052 /* Icons */,
 				BB792B5E1F96D90D00FFB7A4 /* LaunchScreen.storyboard */,
+				DDAA00000000000000000003 /* Localizable.strings */,
+				DDAA00000000000000000005 /* InfoPlist.strings */,
 				BB792B611F96D90D00FFB7A4 /* Info.plist */,
 				BB792B621F96D90D00FFB7A4 /* main.m */,
 				BB0B848D2586A4B100208600 /* Configs */,
@@ -2044,6 +2050,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hant",
 				Base,
 			);
 			mainGroup = BB792B451F96D8E000FFB7A4;
@@ -2146,6 +2153,8 @@
 				BB3859A627BCEE6B000A1082 /* colontildehash.png in Resources */,
 				BB38599327BCEE6B000A1082 /* notsurewhatthisis.png in Resources */,
 				BB792B5B1F96D90D00FFB7A4 /* Terminal.storyboard in Resources */,
+				DDAA00000000000000000001 /* Localizable.strings in Resources */,
+				DDAA00000000000000000006 /* InfoPlist.strings in Resources */,
 				BB38599427BCEE6B000A1082 /* pydann1.png in Resources */,
 				BB0F552E239F8A790032A2A1 /* Icons.plist in Resources */,
 				BB38599527BCEE6B000A1082 /* pydann2.png in Resources */,
@@ -2924,6 +2933,22 @@
 /* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
+		DDAA00000000000000000003 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				DDAA00000000000000000002 /* zh-Hant */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		DDAA00000000000000000005 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				DDAA00000000000000000004 /* zh-Hant */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
 		BB792B591F96D90D00FFB7A4 /* Terminal.storyboard */ = {
 			isa = PBXVariantGroup;
 			children = (

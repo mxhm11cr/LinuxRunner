@@ -1,0 +1,8 @@
+/* Traditional Chinese permission descriptions and display name. */
+"CFBundleDisplayName" = "LinuxRunner";
+"NSBluetoothAlwaysUsageDescription" = "連線至 Arduino、ESP32 與其他提供 Bluetooth 序列（UART）連線的開發板，讓 Linux 程式可透過 /dev/ttyBLE 序列埠使用它們。";
+"NSCameraUsageDescription" = "Linux 程式可使用 iphone photo 指令拍照；每次拍攝都由你親自操作。";
+"NSLocalNetworkUsageDescription" = "允許 Linux 應用程式連線至區域網路上的電腦與服務，並讓 LinuxRunner 與此裝置配對以使用 JIT。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "你執行的 Linux 程式（/dev/location）可讀取位置；「在背景保持 Linux 執行」會使用粗略定位工作階段，讓你使用其他 App 時 Linux 持續執行。LinuxRunner 不會儲存或傳送位置資料。";
+"NSLocationAlwaysUsageDescription" = "你執行的 Linux 程式（/dev/location）可讀取位置；「在背景保持 Linux 執行」會使用粗略定位工作階段，讓你使用其他 App 時 Linux 持續執行。LinuxRunner 不會儲存或傳送位置資料。";
+"NSLocationWhenInUseUsageDescription" = "你執行的 Linux 程式（/dev/location）可讀取位置；「在背景保持 Linux 執行」會使用粗略定位工作階段，讓你使用其他 App 時 Linux 持續執行。LinuxRunner 不會儲存或傳送位置資料。";

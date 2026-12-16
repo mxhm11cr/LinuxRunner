@@ -2,7 +2,7 @@
 """Build an immutable install manifest from authenticated Debian metadata.
 Requires gpg/gpgv. No package or maintainer script executes on the host.
 """
-import pathlib,subprocess,hashlib,lzma,re,json,datetime,os
+import pathlib,subprocess,hashlib,lzma,re,json,datetime,os,email.utils
 base=pathlib.Path(__file__).resolve().parents[2]
 audit=base/'build/debian/audit'; out=base/'app/LinuxRunner/DebianSupport.bundle'; out.mkdir(exist_ok=True)
 trusted={'archive-key-12.asc':'B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8','archive-key-13.asc':'04B54C3CDCA79751B16BC6B5225629DF75B188BD','release-13.asc':'41587F7DB8C774BCCF131416762F67A0B2C39DE4'}
@@ -49,7 +49,7 @@ for name in sorted(selected):
     if d['Architecture'] not in ('arm64','all'):raise RuntimeError('Wrong architecture')
     if not d['Filename'].startswith('pool/') or '..' in d['Filename'].split('/'):raise RuntimeError('Unsafe package URL')
     rows.append({k:d[k] for k in ['Package','Version','Architecture','Filename','Size','SHA256','Installed-Size']})
-manifest={'schema':1,'id':'debian-trixie-arm64','name':'Debian GNU/Linux','version':re.search(r'^Version: (.+)$',release,re.M)[1],'codename':'trixie','architecture':'arm64','packageManager':'apt','defaultShell':'/bin/bash','minimumRuntimeVersion':'3.0.0','repository':'https://deb.debian.org/debian/','releaseSHA256':hashlib.sha256((audit/'InRelease').read_bytes()).hexdigest(),'indexSHA256':indexhash,'signingFingerprints':list(trusted.values()),'packages':rows,'downloadBytes':sum(int(r['Size']) for r in rows),'installedBytes':sum(int(r['Installed-Size'])*1024 for r in rows)}
+manifest={'schema':1,'id':'debian-trixie-arm64','name':'Debian GNU/Linux','version':re.search(r'^Version: (.+)$',release,re.M)[1],'codename':'trixie','architecture':'arm64','packageManager':'apt','defaultShell':'/bin/bash','minimumRuntimeVersion':'3.0.0','repository':'https://deb.debian.org/debian/','snapshotRepository':'https://snapshot.debian.org/archive/debian/'+(email.utils.parsedate_to_datetime(re.search(r'^Date: (.+)$',release,re.M)[1])+datetime.timedelta(days=1)).strftime('%Y%m%dT000000Z')+'/','releaseSHA256':hashlib.sha256((audit/'InRelease').read_bytes()).hexdigest(),'indexSHA256':indexhash,'signingFingerprints':list(trusted.values()),'packages':rows,'downloadBytes':sum(int(r['Size']) for r in rows),'installedBytes':sum(int(r['Installed-Size'])*1024 for r in rows)}
 data=(json.dumps(manifest,sort_keys=True,indent=2)+'\n').encode();(out/'manifest.json').write_bytes(data)
 (out/'InRelease').write_bytes((audit/'InRelease').read_bytes());(out/'signature-verification.txt').write_bytes((audit/'signature-verification.txt').read_bytes())
 (out/'manifest.sha256').write_text(hashlib.sha256(data).hexdigest()+'\n')

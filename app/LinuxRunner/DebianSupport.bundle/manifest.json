@@ -946,5 +946,6 @@
     "04B54C3CDCA79751B16BC6B5225629DF75B188BD",
     "41587F7DB8C774BCCF131416762F67A0B2C39DE4"
   ],
+  "snapshotRepository": "https://snapshot.debian.org/archive/debian/20260913T000000Z/",
   "version": "13.7"
 }

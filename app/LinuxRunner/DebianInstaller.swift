@@ -17,6 +17,8 @@ struct DebianManifest: Decodable {
     let version: String
     let architecture: String
     let repository: String
+    /// Optional snapshot.debian.org mirror of the same signed release, used when deb.debian.org has removed a superseded package.
+    let snapshotRepository: String?
     let downloadBytes: Int64
     let installedBytes: Int64
     let packages: [DebianPackage]
@@ -27,7 +29,7 @@ struct DebianManifest: Decodable {
         let pin = try String(contentsOf: bundle.appendingPathComponent("manifest.sha256")).trimmingCharacters(in: .whitespacesAndNewlines)
         guard digest == pin else { throw DebianInstallError.failure("Debian manifest integrity mismatch.") }
         let manifest = try JSONDecoder().decode(Self.self, from: data)
-        guard manifest.schema == 1, manifest.architecture == "arm64", manifest.repository == "https://deb.debian.org/debian/", !manifest.packages.isEmpty,
+        guard manifest.schema == 1, manifest.architecture == "arm64", manifest.repository == "https://deb.debian.org/debian/", manifest.snapshotRepository.map({ $0.range(of: "^https://snapshot\\.debian\\.org/archive/debian/[0-9]{8}T[0-9]{6}Z/$", options: .regularExpression) != nil }) ?? true, !manifest.packages.isEmpty,
               manifest.packages.allSatisfy({ $0.Filename.hasPrefix("pool/") && !$0.Filename.split(separator: "/").contains("..") && ["arm64", "all"].contains($0.Architecture) && $0.SHA256.count == 64 && Int64($0.Size) != nil && $0.Package.range(of: "^[a-z0-9][a-z0-9+.-]+$", options: .regularExpression) != nil }) else { throw DebianInstallError.failure("Unsupported Debian manifest.") }
         return manifest
     }
@@ -86,15 +88,25 @@ private final class InstallCancellation: @unchecked Sendable {
                     let valid = cached?.valid == true
                     DiagnosticCenter.installer(2, message: "stage=cache package=\(package.Package) index=\(index) source=\(manifest.repository) filename=\(package.Filename) expected_size=\(package.Size) expected_sha256=\(package.SHA256) valid=\(valid) actual_size=\(cached?.size ?? -1) actual_sha256=\(cached?.sha ?? "unavailable")")
                     if !valid {
-                        let url = URL(string: manifest.repository + package.Filename)!
-                        DiagnosticCenter.installer(2, message: "stage=download package=\(package.Package) index=\(index) URL=\(url.absoluteString) filename=\(package.Filename) cancelled=\(token.check())")
-                        let download: URL; let response: URLResponse
-                        do { (download, response) = try await URLSession.shared.download(from: url) }
-                        catch { DiagnosticCenter.installer(0, message: "stage=download package=\(package.Package) index=\(index) cancelled=\(token.check()) error=\(error.localizedDescription)"); throw error }
+                        // deb.debian.org drops superseded versions after each point release; the pinned
+                        // file then 404s. snapshot.debian.org keeps every version, and the SHA-256 check
+                        // below still applies to whichever source served the file.
+                        let sources = [manifest.repository] + (manifest.snapshotRepository.map { [$0] } ?? [])
+                        var download: URL? = nil; var http = -1
+                        for (attempt, source) in sources.enumerated() {
+                            let url = URL(string: source + package.Filename)!
+                            DiagnosticCenter.installer(2, message: "stage=download package=\(package.Package) index=\(index) attempt=\(attempt) URL=\(url.absoluteString) filename=\(package.Filename) cancelled=\(token.check())")
+                            let received: URL; let response: URLResponse
+                            do { (received, response) = try await URLSession.shared.download(from: url) }
+                            catch { DiagnosticCenter.installer(0, message: "stage=download package=\(package.Package) index=\(index) attempt=\(attempt) cancelled=\(token.check()) error=\(error.localizedDescription)"); throw error }
+                            http = (response as? HTTPURLResponse)?.statusCode ?? -1
+                            DiagnosticCenter.installer(2, message: "stage=http package=\(package.Package) index=\(index) attempt=\(attempt) status=\(http) received_file=\(received.path)")
+                            if http == 200 { download = received; break }
+                            try? FileManager.default.removeItem(at: received)
+                            if http != 404 { break }
+                        }
+                        guard let download else { throw DebianInstallError.failure("Download failed for \(package.Package): HTTP \(http).") }
                         defer { try? FileManager.default.removeItem(at: download) }
-                        let http = (response as? HTTPURLResponse)?.statusCode ?? -1
-                        DiagnosticCenter.installer(2, message: "stage=http package=\(package.Package) index=\(index) status=\(http) received_file=\(download.path)")
-                        guard http == 200 else { throw DebianInstallError.failure("Download failed for \(package.Package): HTTP \(http).") }
                         let checked = try Self.verification(download, package: package)
                         DiagnosticCenter.installer(checked.valid ? 2 : 0, message: "stage=verification package=\(package.Package) index=\(index) expected_size=\(package.Size) actual_size=\(checked.size) expected_sha256=\(package.SHA256) actual_sha256=\(checked.sha) result=\(checked.valid ? "PASS" : "FAIL")")
                         guard checked.valid else { throw DebianInstallError.failure("Integrity verification failed for \(package.Package): expected \(package.Size) bytes, received \(checked.size); SHA-256 \(checked.sha == package.SHA256 ? "matches" : "mismatch").") }

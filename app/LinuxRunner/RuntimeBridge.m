@@ -53,7 +53,8 @@ static NSString *const LRVulkanKey=@"LinuxRunnerGraphics.vulkan";
 static NSString *const LRVulkanStartingKey=@"LinuxRunnerGraphics.vulkanStarting";
 static NSString *LRVulkanDriverPath(void){
     NSString *path=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"KosmicKrisp.framework/KosmicKrisp"];
-    return [NSFileManager.defaultManager isExecutableFileAtPath:path]?path:nil;
+    BOOL isDir = NO;
+    return ([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] && !isDir) ? path : nil;
 }
 #import "../iOSFS.h"
 #include "PasswordHash.h"

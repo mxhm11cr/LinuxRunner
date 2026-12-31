@@ -393,6 +393,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         text = [@"\x1b" stringByAppendingString:text];
     }
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    self.terminal.lastTyped = NSDate.date;
+    if ([text isEqualToString:@"\r"]) self.terminal.lastReturn = NSDate.date;
     [self.terminal sendInput:data];
 }
 

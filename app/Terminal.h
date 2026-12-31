@@ -26,6 +26,8 @@ struct tty;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
+/// When the user last typed here (not replies the terminal itself sends).
+@property (nonatomic, nullable) NSDate *lastTyped, *lastReturn;
 
 - (NSString *)arrow:(char)direction;
 

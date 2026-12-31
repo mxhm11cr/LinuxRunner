@@ -608,9 +608,9 @@ struct ModesView: View {
 
 /// The one agent session shared by the Home screen and Settings › Modes. Done
 /// only hides its terminal; the agent keeps running until it quits.
-final class AgentSession: ObservableObject {
+@MainActor final class AgentSession: ObservableObject {
     static let shared = AgentSession()
-    static let agents: [(id: String, name: String)] = [("claude", "Claude Code"), ("codex", "Codex CLI"), ("opencode", "OpenCode")]
+    nonisolated static let agents: [(id: String, name: String)] = [("claude", "Claude Code"), ("codex", "Codex CLI"), ("opencode", "OpenCode")]
     private static let choiceKey = "LinuxRunnerModes.agent"
     /// The agent to start; empty asks, and remembers the answer.
     @Published var choice = UserDefaults.standard.string(forKey: AgentSession.choiceKey) ?? "" {
@@ -623,14 +623,14 @@ final class AgentSession: ObservableObject {
     private init() {
         exitObserver = NotificationCenter.default.addObserver(forName: Notification.Name("ProcessExitedNotification"), object: nil, queue: .main) { [weak self] _ in
             // After the terminal has handled the same notification.
-            DispatchQueue.main.async { self?.update() }
+            Task { @MainActor in self?.update() }
         }
     }
-    static func installed(_ status: [String: String]) -> [String] {
+    nonisolated static func installed(_ status: [String: String]) -> [String] {
         let present = (status["agents"] ?? "").split(separator: " ").map(String.init)
         return agents.map(\.id).filter(present.contains)
     }
-    static func name(_ id: String) -> String { agents.first { $0.id == id }?.name ?? id }
+    nonisolated static func name(_ id: String) -> String { agents.first { $0.id == id }?.name ?? id }
     /// The agent that starts without asking.
     func preferred(_ installed: [String]) -> String? {
         installed.contains(choice) ? choice : installed.count == 1 ? installed[0] : nil
@@ -638,13 +638,17 @@ final class AgentSession: ObservableObject {
     func start(_ agent: String, continuing: Bool = false) -> TerminalViewController? {
         controller?.endSession()
         let user = LRRuntimeBridge.defaultLinuxUser()
-        controller = LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user, agent] + (continuing ? ["continue"] : []))
+        AgentActivity.shared.end()
+        let statusID = AgentActivity.shared.statusID(for: agent)
+        controller = LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user, agent, continuing ? "continue" : "new"] + (statusID.map { [$0] } ?? []))
         update()
+        if running { AgentActivity.shared.begin(agent) }
         return controller
     }
     private func update() {
         let now = controller?.sessionRunning == true
         if now != running { running = now }
+        if !now { AgentActivity.shared.end() }
     }
 }
 

@@ -67,6 +67,14 @@ static NSString *const TerminalUUID = @"TerminalUUID";
 #endif
 }
 
+#ifdef LINUXRUNNER
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+    for (UIOpenURLContext *context in URLContexts)
+        if ([context.URL.scheme isEqualToString:@"linuxrunner"] && [context.URL.host isEqualToString:@"agent"])
+            [LRAgentActivity openIn:self.window];
+}
+#endif
+
 - (NSUserActivity *)stateRestorationActivityForScene:(UIScene *)scene {
     NSUserActivity *activity = [[NSUserActivity alloc] initWithActivityType:@"dev.linuxrunner.scene"];
     TerminalViewController *vc = (TerminalViewController *) self.window.rootViewController;

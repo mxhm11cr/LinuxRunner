@@ -7,9 +7,11 @@
 #                                Pocket Cloud (~/Pocket Cloud over WebDAV on
 #                                :8081), run as that Linux user
 #   modes.sh stop <mode>         stop it
-#   modes.sh agent <user> [claude|codex|opencode [continue]]
+#   modes.sh agent <user> [claude|codex|opencode [new|continue [<id>]]]
 #                                start that agent as <user>, or without one the
-#                                launcher's menu; continue: Claude's last chat
+#                                launcher's menu; continue: Claude's last chat;
+#                                id: Claude's hooks report to the app in
+#                                iphone-requests/agent-<id>.status
 #   modes.sh start jellyfin|audiobookshelf|filebrowser|syncthing <user> [folder]
 #                                self-hosted services, run as that user; folder
 #                                is relative to the user's home
@@ -578,17 +580,25 @@ case "${1:-status}" in
         have lr-agent || { echo 'Agent Mode is not installed. Install it in Settings > Modes.'; exit 1; }
         case "${3:-}:${4:-}" in
             :) agent=;;
-            claude:|codex:|opencode:) agent=" $3";;
+            claude:|codex:|opencode:|claude:new|codex:new|opencode:new) agent=" $3";;
             claude:continue) agent=" claude --continue";;
             *) exit 2;;
         esac
-        if [ "$user" = root ]; then exec lr-agent$agent; fi
+        report=
+        case "${3:-}:${5:-}" in
+            *:) ;;
+            claude:*[!A-Za-z0-9-]*) exit 2;;
+            claude:*) chmod a+r agent-hooks.json 2>/dev/null
+                report="LR_AGENT_STATUS=$PWD/iphone-requests/agent-$5.status "
+                agent="$agent --settings $PWD/agent-hooks.json";;
+        esac
+        if [ "$user" = root ]; then exec sh -c "${report}exec lr-agent$agent"; fi
         # util-linux: su -c starts a new session without a controlling terminal, so
         # the agent is never told that the screen was resized (keyboard, rotation)
         # and draws over its own lines.
         run=-c
         su --help 2>&1 | grep -q -- --session-command && run=--session-command
-        exec su -l "$user" "$run" "lr-agent$agent";;
+        exec su -l "$user" "$run" "${report}lr-agent$agent";;
     *) exit 2;;
 esac
 write_status > /dev/null

@@ -602,6 +602,8 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
         // Settings > Modes > Server Mode (Swift): screen awake, screensaver, services restarted.
         id server = [NSClassFromString(@"LRServerMode") valueForKey:@"shared"];
         if ([server respondsToSelector:@selector(restore)]) [server performSelector:@selector(restore)];
+        Class activity = NSClassFromString(@"LRAgentActivity");
+        if ([activity respondsToSelector:@selector(removeOld)]) [activity performSelector:@selector(removeOld)];
     });
 
 #if !ISH_LINUX

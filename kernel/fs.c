@@ -927,10 +927,18 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
     return res;
 }
 
-dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t flags) {
+#define RWF_NOAPPEND_ 0x20
+
+dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, qword_t UNUSED(off_high), dword_t flags) {
     STRACE("pwritev2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
+    // Write at the offset, also in append mode. A native positional write does
+    // that already. musl sends this flag with every pwrite.
+    flags &= ~RWF_NOAPPEND_;
     if (flags != 0)
         return _EOPNOTSUPP;
+    // Offset -1 means the current position, which also works for a pipe.
+    if (off == -1)
+        return sys_writev(fd_no, iovec_addr, iovec_count);
     return sys_pwritev(fd_no, iovec_addr, iovec_count, off);
 }
 
@@ -974,10 +982,13 @@ out:
     return res;
 }
 
-dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t flags) {
+dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, qword_t UNUSED(off_high), dword_t flags) {
     STRACE("preadv2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
     if (flags != 0)
         return _EOPNOTSUPP;
+    // Offset -1 means the current position, which also works for a pipe.
+    if (off == -1)
+        return sys_readv(fd_no, iovec_addr, iovec_count);
     return sys_preadv(fd_no, iovec_addr, iovec_count, off);
 }
 

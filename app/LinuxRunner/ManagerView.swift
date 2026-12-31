@@ -1008,19 +1008,35 @@ struct TerminalScreen: View {
         return catalog?.environments.first(where: { $0.rootfsName == root })?.name ?? "Linux"
     }
     var body: some View {
-        // Minimal chrome: true black and one blue Done (font size is in Settings).
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }.font(.body.weight(.semibold)).foregroundColor(.accentColor)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 8)
+        // Minimal chrome: true black, the terminal at full height and a glass
+        // Done floating over its top corner (font size is in Settings).
+        ZStack(alignment: .topTrailing) {
             NativeController(controller: controller)
+            TerminalDoneButton { dismiss() }.padding(.trailing, 10).padding(.top, 4)
         }.background(Color.black.ignoresSafeArea())
          .onAppear { currentTerminalViewController = controller }
          .onDisappear {
              if currentTerminalViewController === controller { currentTerminalViewController = nil }
          }
+    }
+}
+
+// Terminal text shows through it: Liquid Glass, or a blur before iOS 26.
+struct TerminalDoneButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            label.contentShape(Capsule())
+        }.buttonStyle(.plain)
+    }
+    @ViewBuilder private var label: some View {
+        let text = Text("Done").font(.subheadline.weight(.semibold)).foregroundColor(.accentColor)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+        if #available(iOS 26.0, *) {
+            text.glassEffect(.clear.interactive(), in: Capsule())
+        } else {
+            text.background(.ultraThinMaterial, in: Capsule())
+        }
     }
 }
 

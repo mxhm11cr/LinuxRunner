@@ -23,6 +23,10 @@
 - (void)startNewSession;
 /// Types text into this terminal's session (as if from the keyboard).
 - (void)sendSessionInput:(NSString *)text;
+/// The process of this terminal is still running.
+@property (nonatomic, readonly) BOOL sessionRunning;
+/// Hangs up the terminal, which ends its process.
+- (void)endSession;
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid;
 @property (readonly) NSUUID *sessionTerminalUUID; // 0 means invalid
 @property UISceneSession *sceneSession API_AVAILABLE(ios(13.0));

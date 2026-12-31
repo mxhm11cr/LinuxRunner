@@ -21,23 +21,34 @@ static ssize_t pipe_io(struct fd *fd, void *buf, size_t size, bool writing) {
     unsigned access = __atomic_load_n(&fd->flags, __ATOMIC_RELAXED) & O_ACCMODE_;
     if ((writing && access == O_RDONLY_) || (!writing && access == O_WRONLY_)) return _EBADF;
     if (!size) return 0;
+    // A blocking write on Linux returns only when everything is written. The
+    // native endpoint is nonblocking, so it stops when the pipe is full:
+    // continue from there. After a partial write, an error or a signal gives
+    // back what was already written, as on Linux.
+    size_t done = 0;
     for (;;) {
-        ssize_t result = writing ? write(fd->real_fd, buf, size) : read(fd->real_fd, buf, size);
-        if (result >= 0) return result;
-        int error = errno;
-        if (error == EINTR) {
-            if (pipe_interrupted()) return _EINTR;
+        ssize_t result = writing ? write(fd->real_fd, (char *) buf + done, size - done) : read(fd->real_fd, buf, size);
+        if (result >= 0) {
+            if (!writing) return result;
+            done += result;
+            if (done == size || (__atomic_load_n(&fd->flags, __ATOMIC_RELAXED) & O_NONBLOCK_)) return done;
+            if (pipe_interrupted()) return done;
             continue;
         }
-        if (error != EAGAIN && error != EWOULDBLOCK) return errno_map();
-        if (__atomic_load_n(&fd->flags, __ATOMIC_RELAXED) & O_NONBLOCK_) return _EAGAIN;
-        if (pipe_interrupted()) return _EINTR;
+        int error = errno;
+        if (error == EINTR) {
+            if (pipe_interrupted()) return done ? (ssize_t) done : _EINTR;
+            continue;
+        }
+        if (error != EAGAIN && error != EWOULDBLOCK) return done ? (ssize_t) done : errno_map();
+        if (__atomic_load_n(&fd->flags, __ATOMIC_RELAXED) & O_NONBLOCK_) return done ? (ssize_t) done : _EAGAIN;
+        if (pipe_interrupted()) return done ? (ssize_t) done : _EINTR;
         struct pollfd wait = { .fd = fd->real_fd, .events = writing ? POLLOUT : POLLIN };
         // Match the existing runtime wait cap: a SIGUSR1 arriving between
         // the pending check and host poll entry must not strand group exit.
         // Data still wakes immediately; no new worker or scheduler is used.
-        if (poll(&wait, 1, 1000) < 0 && errno != EINTR) return errno_map();
-        if (pipe_interrupted()) return _EINTR;
+        if (poll(&wait, 1, 1000) < 0 && errno != EINTR) return done ? (ssize_t) done : errno_map();
+        if (pipe_interrupted()) return done ? (ssize_t) done : _EINTR;
     }
 }
 static ssize_t pipe_read(struct fd *fd, void *buf, size_t size) { return pipe_io(fd, buf, size, false); }

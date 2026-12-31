@@ -11,16 +11,17 @@ import AVFoundation
 /// running X server alone is "Starting". Without a desktop it shows the agent or
 /// Linux itself; the preview card below says that the desktop is stopped.
 struct HomeStatus: View {
-    enum Phase: Equatable { case off, stopped, starting, ready, degraded }
+    enum Phase: Equatable { case off, stopped, starting, ready, degraded, stopping }
     let phase: Phase
     var open: (() -> Void)?
     var stop: (() -> Void)?
+    var stopLinux: (() -> Void)?
     @ObservedObject private var agent = AgentSession.shared
     private var color: Color {
-        switch phase { case .ready: return .green; case .degraded: return .yellow; case .starting: return .orange; case .stopped: return .green; case .off: return .red }
+        switch phase { case .ready: return .green; case .degraded: return .yellow; case .starting: return .orange; case .stopped: return .green; case .off: return .red; case .stopping: return .orange }
     }
     private var title: String {
-        switch phase { case .ready: return "Ready"; case .degraded: return "Limited"; case .starting: return "Starting"; case .stopped: return agent.running ? "Agent running" : "Linux on"; case .off: return "Linux off" }
+        switch phase { case .ready: return "Ready"; case .degraded: return "Limited"; case .starting: return "Starting"; case .stopped: return agent.running ? "Agent running" : "Linux on"; case .off: return "Linux off"; case .stopping: return "Stopping" }
     }
     private var symbol: String {
         switch phase { case .off: return "power"; case .stopped: return agent.running ? "sparkles" : "power"; default: return "desktopcomputer" }
@@ -29,11 +30,12 @@ struct HomeStatus: View {
         Menu {
             if let open { Button { open() } label: { Label(phase == .stopped ? "Open Desktop" : "Show Desktop", systemImage: "desktopcomputer") } }
             if let stop { Button(role: .destructive) { stop() } label: { Label("Stop Desktop", systemImage: "power") } }
+            if let stopLinux { Button(role: .destructive) { stopLinux() } label: { Label("Stop Linux", systemImage: "stop.circle") } }
         } label: {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.opacity(0.18)).frame(width: 28, height: 28)
-                    if phase == .starting { ProgressView().scaleEffect(0.6).tint(color) }
+                    if phase == .starting || phase == .stopping { ProgressView().scaleEffect(0.6).tint(color) }
                     else { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(color) }
                 }
                 Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
@@ -42,7 +44,7 @@ struct HomeStatus: View {
             .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
             .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
         }
-        .disabled(open == nil && stop == nil)
+        .disabled(open == nil && stop == nil && stopLinux == nil)
         .accessibilityLabel("Status: \(title)")
         .animation(.easeInOut(duration: 0.25), value: phase)
     }
@@ -197,7 +199,7 @@ struct DesktopPreviewCard: View {
         Button(action: open) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(white: 0.06))
-                if let image, phase != .off, phase != .stopped {
+                if let image, phase != .off, phase != .stopped, phase != .stopping {
                     Image(uiImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .padding(6)
@@ -224,10 +226,10 @@ struct DesktopPreviewCard: View {
         .onAppear { visible = true; LRRuntimeBridge.setDesktopPreviewWanted(true); refresh() }
         .onDisappear { visible = false; LRRuntimeBridge.setDesktopPreviewWanted(false) }
         .onReceive(tick) { _ in if visible { refresh() } }
-        .onChange(of: phase) { p in if p == .stopped || p == .off { if let image { DesktopPreviewCard.remember(image) }; image = nil; generation = 0 } else { LRRuntimeBridge.setDesktopPreviewWanted(visible) } }
+        .onChange(of: phase) { p in if p == .stopped || p == .off || p == .stopping { if let image { DesktopPreviewCard.remember(image) }; image = nil; generation = 0 } else { LRRuntimeBridge.setDesktopPreviewWanted(visible) } }
     }
     private func refresh() {
-        guard phase != .stopped, phase != .off else { return }
+        guard phase != .stopped, phase != .off, phase != .stopping else { return }
         var g = generation
         if let next = LRRuntimeBridge.desktopPreviewImageIfChanged(since: &g) { image = next; generation = g; DesktopPreviewCard.remember(next) }
     }
@@ -244,8 +246,8 @@ struct DesktopPreviewCard: View {
     private var caption: some View {
         VStack { Spacer(); HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(phase == .off ? "Linux is not running" : phase == .starting ? "Starting desktop…" : "Desktop stopped").font(.subheadline.weight(.semibold)).foregroundColor(.white)
-                Text(phase == .off ? "Tap to start Linux" : "Tap to start your desktop").font(.caption).foregroundColor(.white.opacity(0.7))
+                Text(phase == .off ? "Linux is not running" : phase == .stopping ? "Stopping Linux…" : phase == .starting ? "Starting desktop…" : "Desktop stopped").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                Text(phase == .stopping ? "Your files are kept" : phase == .off ? (LRRuntimeBridge.canStartRuntime() ? "Tap to start Linux" : "Close and reopen LinuxRunner to start it") : "Tap to start your desktop").font(.caption).foregroundColor(.white.opacity(0.7))
             }
             Spacer()
         }.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 30) }

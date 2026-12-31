@@ -339,7 +339,11 @@ struct InstallScreensaverView: View {
     /// Call at launch: resumes the session when the user left it enabled.
     @objc func restore() { if enabled { start() } }
 
+    /// Linux has stopped: nothing is left to keep running. The setting stays.
+    func runtimeHalted() { if enabled { stop(); status = "Linux is stopped" } }
+
     private func start() {
+        guard !LRRuntimeBridge.runtimeHalted() else { return }
         switch manager.authorizationStatus {
         case .notDetermined:
             status = "Waiting for location permission"

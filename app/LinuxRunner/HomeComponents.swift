@@ -92,6 +92,37 @@ struct HomeTile: View {
     }
 }
 
+/// The Home screen's main actions: one full-width button, or two side by side.
+struct HomeActionButton: View {
+    let title: String
+    var subtitle: String?
+    let symbol: String
+    let background: LinearGradient
+    var compact = false
+    var busy = false
+    let action: () -> Void
+    static let desktopBackground = LinearGradient(colors: [Color(red: 0.16, green: 0.42, blue: 0.85), Color(red: 0.36, green: 0.24, blue: 0.80)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: compact ? 10 : 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous).fill(Color.white.opacity(0.18))
+                    if busy { ProgressView().tint(.white) } else { Image(systemName: symbol).font((compact ? Font.body : .title3).weight(.semibold)) }
+                }.frame(width: compact ? 36 : 44, height: compact ? 36 : 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(compact ? .subheadline.weight(.semibold) : .headline).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
+                    if let subtitle { Text(subtitle).font(.caption).opacity(0.85) }
+                }
+                Spacer(minLength: 0)
+                if !compact { Image(systemName: "chevron.right").font(.headline).opacity(0.7) }
+            }
+            .foregroundColor(.white).padding(compact ? 12 : 16).frame(maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(background))
+        }
+        .buttonStyle(HomeTileStyle())
+    }
+}
+
 struct HomeTileStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

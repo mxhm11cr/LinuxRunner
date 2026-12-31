@@ -178,7 +178,7 @@ struct ModesView: View {
     // MARK: Cards
     private func installed(_ mode: LRMode) -> Bool {
         switch mode.id {
-        case "agent": return !(status["agents"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        case "agent": return Self.agentInstalled(status)
         case "rdp": return status["rdp_installed"] == "1"
         case "ssh": return status["ssh_installed"] == "1"
         default: return status["\(mode.id)_installed"] == "1"
@@ -454,7 +454,7 @@ struct ModesView: View {
         Button(action: action) {
             Label(title, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundColor(.white)
                 .frame(maxWidth: .infinity).padding(.vertical, 11)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)))
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Self.buttonBackground(colors)))
         }.buttonStyle(.plain)
     }
     private func secondary(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -588,10 +588,19 @@ struct ModesView: View {
     }
 
     private func openAgent() {
-        let user = LRRuntimeBridge.defaultLinuxUser()
-        guard let controller = LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user]) else { return }
+        guard let controller = Self.agentTerminal() else { return }
         terminal = ModeTerminal(controller: controller)
     }
+    // Shared with the Home screen.
+    static func agentInstalled(_ status: [String: String]) -> Bool {
+        !(status["agents"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    static func agentTerminal() -> TerminalViewController? {
+        let user = LRRuntimeBridge.defaultLinuxUser()
+        return LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user])
+    }
+    static var agentBackground: LinearGradient { buttonBackground(modes.first { $0.id == "agent" }?.colors ?? []) }
+    private static func buttonBackground(_ colors: [Color]) -> LinearGradient { LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing) }
 
     /// The iPhone's Wi-Fi IPv4 address (en0), for connection instructions.
     static func wifiAddress() -> String? {

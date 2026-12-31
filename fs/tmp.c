@@ -1,5 +1,6 @@
 #include <sys/stat.h>
 #include <string.h>
+#include "fs/poll.h"
 #include "kernel/task.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
@@ -511,6 +512,7 @@ const struct fd_ops tmpfs_fdops = {
     .write = tmpfs_write,
     .lseek = tmpfs_lseek,
     .readdir = tmpfs_readdir,
+    .poll = poll_always_ready,
     .telldir = tmpfs_telldir,
     .seekdir = tmpfs_seekdir,
 };

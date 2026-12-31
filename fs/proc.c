@@ -1,5 +1,6 @@
 #include <string.h>
 #include <sys/stat.h>
+#include "fs/poll.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/proc.h"
@@ -248,6 +249,7 @@ const struct fd_ops procfs_fdops = {
     .pwrite = proc_pwrite,
     .lseek = proc_seek,
     .readdir = proc_readdir,
+    .poll = poll_always_ready,
     .close = proc_close,
 };
 

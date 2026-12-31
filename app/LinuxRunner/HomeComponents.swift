@@ -49,7 +49,6 @@ struct HomeTile: View {
     let symbol: String
     let colors: [Color]
     var large = false
-    var badge = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
         if !large && sizeClass == .regular {
@@ -85,9 +84,6 @@ struct HomeTile: View {
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: size, height: size)
             .overlay(Image(systemName: symbol).font(.system(size: size * 0.42, weight: .semibold)).foregroundColor(.white))
-            .overlay(alignment: .topTrailing) {
-                if badge { Circle().fill(Color.green).frame(width: 12, height: 12).overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2)).offset(x: 3, y: -3) }
-            }
             .shadow(color: colors.last?.opacity(0.25) ?? .clear, radius: 6, y: 3)
     }
 }

@@ -92,3 +92,7 @@ body {
     height: 0;
     display: none;
 }
+
+#terminal .xterm-selection-layer {
+    mix-blend-mode: var(--terminal-selection-blend, screen);
+}

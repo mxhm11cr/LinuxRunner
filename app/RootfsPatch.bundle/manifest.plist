@@ -28,8 +28,14 @@
 			<key>src</key>
 			<string>files/etc/resolv.conf</string>
 		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/etc/profile.d/linuxrunner-claude.sh</string>
+			<key>src</key>
+			<string>files/etc/profile.d/linuxrunner-claude.sh</string>
+		</dict>
 	</array>
 	<key>version</key>
-	<integer>5</integer>
+	<integer>6</integer>
 </dict>
 </plist>

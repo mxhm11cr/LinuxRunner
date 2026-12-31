@@ -141,6 +141,11 @@ static off_t_ proc_seek(struct fd *fd, off_t_ off, int whence) {
         return (off_t_) position;
     }
 
+    // Asking for the position does not need the contents. fdinfo asks for it, so
+    // making them here would never end for an fdinfo file that describes itself.
+    if (whence == LSEEK_CUR && off == 0)
+        return fd->offset;
+
     int err = proc_refresh_data(fd);
     if (err < 0)
         return err;

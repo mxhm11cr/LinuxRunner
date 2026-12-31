@@ -74,6 +74,16 @@ struct GuestCrashReport: Codable, Identifiable {
         guard ["FAULT_ID ", "FAULT_MAP ", "FAULT_SYMBOL ", "FAULT_CODE ", "FAULT_REG ", "FAULT_CALL ", "FAULT_PATH ", "FD_SNAPSHOT", "FD_PRESSURE", "FD_LIVE ", "PROCESS_EVENT ", "PROCESS_ROLE ", "MMAP_FAILURE ", "FAULT_STDOUT ", "FAULT_STDERR ", "FD_OWNER ", "FD_ORIGIN ", "FD_TREND ", "FD_CENSUS_LIMIT ", "ENGINE_INTERRUPT ", "FUTEX_ERROR:", "POLL_BACKEND_FAILURE:"].contains(where: line.hasPrefix) else { return nil }
         return DiagnosticPrivacy.redact(line)
     }
+    // Git reports every ordinary error (not a repository, no upstream branch) as
+    // "fatal: ..." with status 128. Tools such as Claude Code ask it on purpose.
+    private var isOrdinaryGitExit: Bool {
+        signal == 0 && metadata["exit_code"] == "128" && (application == "git" || application.hasPrefix("git-"))
+    }
+    private static func withoutGitErrors(_ output: String) -> String {
+        output.split(separator: "\n").filter { line in
+            line.range(of: #"^(FAULT_STD(ERR|OUT) tid=\d+ tgid=\d+ )?fatal: "#, options: .regularExpression) == nil
+        }.joined(separator: "\n")
+    }
     var probableCause: String {
         let output = context.filter { $0.hasPrefix("FAULT_STDERR ") || $0.hasPrefix("FAULT_STDOUT ") }.joined(separator: "\n")
         let runtimeExit = metadata["signal"] == "0" && metadata["exit_code"].map { code in
@@ -83,7 +93,8 @@ struct GuestCrashReport: Codable, Identifiable {
         if output.contains("Running as root without --no-sandbox") { return "High confidence: application explicitly refused a root session. This is an application safety check; changing the last RET or futex cannot repair it." }
         if output.contains("SUID sandbox helper") || output.contains("setuid_sandbox_host.cc") { return "High confidence: application reported a sandbox-helper configuration failure. Verify guest identity, imported owner/mode and supported isolation; sandbox support is not established by changing permissions alone." }
         if output.contains("string_view::substr") { return "Medium confidence: application reported a C++ string-view bounds failure. Its triggering caller or input still needs investigation." }
-        if output.lowercased().contains("fatal") || output.lowercased().contains("check failed") { return "Medium confidence: an application fatal/assertion message was captured below. The violated check is evidence; its underlying runtime cause is not yet established." }
+        let failure = (isOrdinaryGitExit ? Self.withoutGitErrors(output) : output).lowercased()
+        if failure.contains("fatal") || failure.contains("check failed") { return "Medium confidence: an application fatal/assertion message was captured below. The violated check is evidence; its underlying runtime cause is not yet established." }
         if recentResourceFailure { return "Low confidence: recent descriptor exhaustion was observed, but causality is unproven. Check global FD trends and the actual exit requester." }
         return "Unknown: signal/exit status is established, but no causal fatal message was captured. A RET instruction or futex EINTR is not itself the cause of termination."
     }

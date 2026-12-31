@@ -43,6 +43,7 @@ typedef struct linux_tty *tty_t;
 
 @property NSNumber *terminalsKey;
 @property NSUUID *uuid;
+- (void)forgetNumber;
 
 @end
 
@@ -452,8 +453,15 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         tty->ops->hangup(tty);
 #endif
     }
+    [self forgetNumber];
+}
+
+// The next tty with this number gets a new Terminal. A newer Terminal may
+// already have the number, so only this one is removed.
+- (void)forgetNumber {
     @synchronized (Terminal.class) {
-        [terminals removeObjectForKey:self.terminalsKey];
+        if ([terminals objectForKey:self.terminalsKey] == self)
+            [terminals removeObjectForKey:self.terminalsKey];
     }
 }
 
@@ -534,6 +542,11 @@ static void ios_tty_cleanup(struct tty *tty) {
     Terminal *terminal = CFBridgingRelease(tty->data);
     tty->data = NULL;
     terminal.tty = NULL;
+    // Pseudo terminal numbers are reused. Without this, a session that nobody
+    // destroyed (its view controller was already gone when it exited) left its
+    // screen for the next session with the same number.
+    if (tty->type == TTY_PSEUDO_SLAVE_MAJOR)
+        [terminal forgetNumber];
 }
 
 struct tty_driver_ops ios_tty_ops = {

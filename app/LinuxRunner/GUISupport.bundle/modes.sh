@@ -583,7 +583,12 @@ case "${1:-status}" in
             *) exit 2;;
         esac
         if [ "$user" = root ]; then exec lr-agent$agent; fi
-        exec su -l "$user" -c "lr-agent$agent";;
+        # util-linux: su -c starts a new session without a controlling terminal, so
+        # the agent is never told that the screen was resized (keyboard, rotation)
+        # and draws over its own lines.
+        run=-c
+        su --help 2>&1 | grep -q -- --session-command && run=--session-command
+        exec su -l "$user" "$run" "lr-agent$agent";;
     *) exit 2;;
 esac
 write_status > /dev/null

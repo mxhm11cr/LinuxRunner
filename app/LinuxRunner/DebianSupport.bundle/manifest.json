@@ -2,31 +2,31 @@
   "architecture": "arm64",
   "codename": "trixie",
   "defaultShell": "/bin/bash",
-  "downloadBytes": 38827720,
+  "downloadBytes": 38849176,
   "id": "debian-trixie-arm64",
-  "indexSHA256": "be16b37b2f740f066ea93d35d56f04f94d63693e5a3eb421b052bf86fae75bcd",
-  "installedBytes": 165706752,
+  "indexSHA256": "5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab",
+  "installedBytes": 165731328,
   "minimumRuntimeVersion": "3.0.0",
   "name": "Debian GNU/Linux",
   "packageManager": "apt",
   "packages": [
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/a/apt/apt_3.0.3_arm64.deb",
-      "Installed-Size": "4912",
+      "Filename": "pool/main/a/apt/apt_3.0.4_arm64.deb",
+      "Installed-Size": "4913",
       "Package": "apt",
-      "SHA256": "9d88b95c6a6c9880b1bb40aebe7df3b34a0a160a9430d76fac496512a4cf69a6",
-      "Size": "1361960",
-      "Version": "3.0.3"
+      "SHA256": "9a3ee57117d1d8e086e2d8917cd3e85e8f76da25dd18a898085759668dc5c71f",
+      "Size": "1362704",
+      "Version": "3.0.4"
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/b/base-files/base-files_13.8+deb13u7_arm64.deb",
+      "Filename": "pool/main/b/base-files/base-files_13.8+deb13u8_arm64.deb",
       "Installed-Size": "498",
       "Package": "base-files",
-      "SHA256": "5330362213dc8b9327a56383104235c269797d5db2fd8688f535298d4c44e4d2",
-      "Size": "88244",
-      "Version": "13.8+deb13u7"
+      "SHA256": "893616b7ce203a05a0528652f7d754cc5e3de7e8eff3b396f95383a5b8b1c668",
+      "Size": "88320",
+      "Version": "13.8+deb13u8"
     },
     {
       "Architecture": "arm64",
@@ -57,12 +57,12 @@
     },
     {
       "Architecture": "all",
-      "Filename": "pool/main/c/ca-certificates/ca-certificates_20250419_all.deb",
-      "Installed-Size": "390",
+      "Filename": "pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb",
+      "Installed-Size": "387",
       "Package": "ca-certificates",
-      "SHA256": "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184",
-      "Size": "161704",
-      "Version": "20250419"
+      "SHA256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
+      "Size": "160720",
+      "Version": "20250419+deb13u1"
     },
     {
       "Architecture": "arm64",
@@ -75,12 +75,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/c/curl/curl_8.14.1-2+deb13u5_arm64.deb",
+      "Filename": "pool/main/c/curl/curl_8.14.1-2+deb13u7_arm64.deb",
       "Installed-Size": "503",
       "Package": "curl",
-      "SHA256": "3ea9ea868ffaddb2aba840b52dcd1e59b74dbe625f0c4c4e2458c9d01bc03e6f",
-      "Size": "262460",
-      "Version": "8.14.1-2+deb13u5"
+      "SHA256": "74ebbb84889bc8f06cdf62e1b4bd34a1d08a6a17a0451e53ec1a04e31af52648",
+      "Size": "262796",
+      "Version": "8.14.1-2+deb13u7"
     },
     {
       "Architecture": "arm64",
@@ -219,12 +219,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/a/apt/libapt-pkg7.0_3.0.3_arm64.deb",
-      "Installed-Size": "3643",
+      "Filename": "pool/main/a/apt/libapt-pkg7.0_3.0.4_arm64.deb",
+      "Installed-Size": "3644",
       "Package": "libapt-pkg7.0",
-      "SHA256": "c5aea30677a9c7a56edc92fcba3361f5e8cb31d5cdfedf72fc9d8e4fba150bda",
-      "Size": "978112",
-      "Version": "3.0.3"
+      "SHA256": "39e4d074bc4f2081666a3625561a430fedb0c85b1a6a657c02760383232304bd",
+      "Size": "978204",
+      "Version": "3.0.4"
     },
     {
       "Architecture": "arm64",
@@ -264,12 +264,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/b/brotli/libbrotli1_1.1.0-2+b7_arm64.deb",
-      "Installed-Size": "930",
+      "Filename": "pool/main/b/brotli/libbrotli1_1.1.0-2+deb13u1_arm64.deb",
+      "Installed-Size": "929",
       "Package": "libbrotli1",
-      "SHA256": "10270398c4842e71c72b4081fa1761728b3225d6c8dce7c58d5baafe58a5e18f",
-      "Size": "307600",
-      "Version": "1.1.0-2+b7"
+      "SHA256": "a8caceeddd3a407888234ef488e0a773299e05fac703c8695166a0a9bc86587f",
+      "Size": "293896",
+      "Version": "1.1.0-2+deb13u1"
     },
     {
       "Architecture": "arm64",
@@ -282,21 +282,21 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/g/glibc/libc-bin_2.41-12+deb13u4_arm64.deb",
-      "Installed-Size": "2249",
+      "Filename": "pool/main/g/glibc/libc-bin_2.41-12+deb13u5_arm64.deb",
+      "Installed-Size": "2250",
       "Package": "libc-bin",
-      "SHA256": "3aba9182d6989d7c512178defdcb9d02b6906816bc8b2778a82a6c39582c880c",
-      "Size": "551956",
-      "Version": "2.41-12+deb13u4"
+      "SHA256": "889850625c686a6d0b26a8baee5fb96f33e9f3305882f3a6751bb4c9433063e1",
+      "Size": "552664",
+      "Version": "2.41-12+deb13u5"
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/g/glibc/libc6_2.41-12+deb13u4_arm64.deb",
-      "Installed-Size": "23769",
+      "Filename": "pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb",
+      "Installed-Size": "23770",
       "Package": "libc6",
-      "SHA256": "8784eda966b189c777a384dac5ce009e8fc9b52d006926c5a013e7fa8aa688cc",
-      "Size": "2483572",
-      "Version": "2.41-12+deb13u4"
+      "SHA256": "0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5",
+      "Size": "2488872",
+      "Version": "2.41-12+deb13u5"
     },
     {
       "Architecture": "arm64",
@@ -336,12 +336,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/c/curl/libcurl4t64_8.14.1-2+deb13u5_arm64.deb",
+      "Filename": "pool/main/c/curl/libcurl4t64_8.14.1-2+deb13u7_arm64.deb",
       "Installed-Size": "1017",
       "Package": "libcurl4t64",
-      "SHA256": "af72e1cd69240a42a76a578e6902b65f9fa641f5e7352e4bfa0ec5aa38d25204",
-      "Size": "359892",
-      "Version": "8.14.1-2+deb13u5"
+      "SHA256": "264718feb6d2466fff82da4dd783a1f221ae73031fbda7a9e398cc5861fd2303",
+      "Size": "361184",
+      "Version": "8.14.1-2+deb13u7"
     },
     {
       "Architecture": "arm64",
@@ -507,12 +507,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/x/xz-utils/liblzma5_5.8.1-1+deb13u1_arm64.deb",
+      "Filename": "pool/main/x/xz-utils/liblzma5_5.8.1-1+deb13u2_arm64.deb",
       "Installed-Size": "435",
       "Package": "liblzma5",
-      "SHA256": "6a7b98005f84fc26d66a45e432f70d0793646a734f8c44cd1626b3ffa8edd7c6",
-      "Size": "302720",
-      "Version": "5.8.1-1+deb13u1"
+      "SHA256": "88f3aa499dc30edf01b9209ab40f11e37edfbecef971f84f4721de1874ed4827",
+      "Size": "302984",
+      "Version": "5.8.1-1+deb13u2"
     },
     {
       "Architecture": "arm64",
@@ -552,12 +552,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u1_arm64.deb",
+      "Filename": "pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u2_arm64.deb",
       "Installed-Size": "229",
       "Package": "libnghttp2-14",
-      "SHA256": "ca222b98d5bef2193c05a1e736d0619798ba7a8f8e92526f3e1d06edcd0bf751",
-      "Size": "71604",
-      "Version": "1.64.0-1.1+deb13u1"
+      "SHA256": "968f022ccb34f89c7ac4df0567b4d916f05f9235ad39fe2cf1ab6a12bacf5d80",
+      "Size": "71608",
+      "Version": "1.64.0-1.1+deb13u2"
     },
     {
       "Architecture": "arm64",
@@ -615,12 +615,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u2_arm64.deb",
+      "Filename": "pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_arm64.deb",
       "Installed-Size": "722",
       "Package": "libpcre2-8-0",
-      "SHA256": "e7d2c997dac145c16457be0fed3d084c98cd030bec7633eec7e5bde6dbb97712",
-      "Size": "262840",
-      "Version": "10.46-1~deb13u2"
+      "SHA256": "1a02b7129990690ea095fd35d7ace6853742923d158019e1fb4ef27efd2c51a7",
+      "Size": "262648",
+      "Version": "10.46-1~deb13u3"
     },
     {
       "Architecture": "arm64",
@@ -723,12 +723,12 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/o/openssl/libssl3t64_3.5.7-1~deb13u2_arm64.deb",
-      "Installed-Size": "8019",
+      "Filename": "pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb",
+      "Installed-Size": "8025",
       "Package": "libssl3t64",
-      "SHA256": "ec131326aa9fa9ec934eca386bc7991f328fe383eaefd3e43bd8901a9199c5ae",
-      "Size": "2766020",
-      "Version": "3.5.7-1~deb13u2"
+      "SHA256": "18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca",
+      "Size": "2775368",
+      "Version": "3.5.9-1~deb13u1"
     },
     {
       "Architecture": "arm64",
@@ -840,21 +840,21 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/o/openssl/openssl_3.5.7-1~deb13u2_arm64.deb",
-      "Installed-Size": "2554",
+      "Filename": "pool/main/o/openssl/openssl_3.5.9-1~deb13u1_arm64.deb",
+      "Installed-Size": "2567",
       "Package": "openssl",
-      "SHA256": "ff38f9e4fdbfef72d9cb31088e5e42f58c83c2fb1d1bbb4e4b4c9adc53c17100",
-      "Size": "1472236",
-      "Version": "3.5.7-1~deb13u2"
+      "SHA256": "fe9c979716871f260fa50a920298036896677dd0a74a34c5589c18635cdef4b5",
+      "Size": "1484280",
+      "Version": "3.5.9-1~deb13u1"
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/o/openssl/openssl-provider-legacy_3.5.7-1~deb13u2_arm64.deb",
-      "Installed-Size": "416",
+      "Filename": "pool/main/o/openssl/openssl-provider-legacy_3.5.9-1~deb13u1_arm64.deb",
+      "Installed-Size": "422",
       "Package": "openssl-provider-legacy",
-      "SHA256": "7628954796eb651fc499ad98d4e51435691c2ccce0b5fbae6b198cbece742db4",
-      "Size": "313492",
-      "Version": "3.5.7-1~deb13u2"
+      "SHA256": "007165f42b5cecf71674a047480f96035e290c2f0c5102030cb186481bb8dc84",
+      "Size": "319708",
+      "Version": "3.5.9-1~deb13u1"
     },
     {
       "Architecture": "arm64",
@@ -930,15 +930,15 @@
     },
     {
       "Architecture": "arm64",
-      "Filename": "pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+b1_arm64.deb",
-      "Installed-Size": "181",
+      "Filename": "pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
+      "Installed-Size": "180",
       "Package": "zlib1g",
-      "SHA256": "209aa5cf671e97b9eb0410844fa6df4cae2e75b0c72e7802ab6c8ece13e6ddef",
-      "Size": "85116",
-      "Version": "1:1.3.dfsg+really1.3.1-1+b1"
+      "SHA256": "0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff",
+      "Size": "85028",
+      "Version": "1:1.3.dfsg+really1.3.1-1+deb13u1"
     }
   ],
-  "releaseSHA256": "0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675",
+  "releaseSHA256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
   "repository": "https://deb.debian.org/debian/",
   "schema": 1,
   "signingFingerprints": [
@@ -946,5 +946,5 @@
     "04B54C3CDCA79751B16BC6B5225629DF75B188BD",
     "41587F7DB8C774BCCF131416762F67A0B2C39DE4"
   ],
-  "version": "13.7"
+  "version": "13.8"
 }

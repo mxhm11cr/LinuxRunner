@@ -1061,7 +1061,7 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 + (BOOL)importVerifiedEnvironment:(NSURL *)archive root:(NSString *)root sha256:(NSString *)sha256 progress:(void (^)(double,NSString *))progress cancel:(BOOL (^)(void))cancel error:(NSError **)error {
     if (environmentDeletionActive) { if (error) *error=lrError(EBUSY, @"Wait for distribution deletion to finish."); return NO; }
     LRInstallProgress *reporter=[LRInstallProgress new];reporter.progress=progress;reporter.cancel=cancel;
-    return [Roots.instance importVerifiedRootFromArchive:archive name:root sha256:sha256 metadata:@{@"distributionID":@"debian",@"distribution":@"Debian GNU/Linux",@"version":@"13.7",@"packageManager":@"apt",@"defaultShell":@"/bin/bash"} error:error progressReporter:reporter];
+    return [Roots.instance importVerifiedRootFromArchive:archive name:root sha256:sha256 metadata:@{@"distributionID":@"debian",@"distribution":@"Debian GNU/Linux",@"version":@"13.8",@"packageManager":@"apt",@"defaultShell":@"/bin/bash"} error:error progressReporter:reporter];
 }
 struct LRSteamOSStage { __unsafe_unretained LRInstallProgress *reporter; double start, span; __unsafe_unretained NSString *message; };
 static bool LRSteamOSStageProgress(void *context, double fraction, const char *detail) {

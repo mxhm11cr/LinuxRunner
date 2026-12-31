@@ -57,7 +57,7 @@
         // The independent monitor waits for desktop readiness, kills the
         // identified capture and checks counters.
         // The public Home state confirms the owned session actually ended.
-        XCTAssertTrue([app.staticTexts[@"Stopped"] waitForExistenceWithTimeout:360]);
+        XCTAssertTrue([app.staticTexts[@"Linux on"] waitForExistenceWithTimeout:360]);
         [self dismissCaptureCleanupExitNotice:app];
         NSLog(@"CAPTURE_CLEANUP_UI_SESSION_STOPPED cycle=%lu",(unsigned long)cycle);
         XCTAssertEqual(app.state,XCUIApplicationStateRunningForeground);

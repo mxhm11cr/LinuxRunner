@@ -648,8 +648,10 @@ struct ManagerView: View {
                 HomeActionButton(title: desktopAlive ? "Resume Desktop" : "Open Desktop", symbol: "desktopcomputer",
                                  background: HomeActionButton.desktopBackground, compact: true, action: openDesktop)
                     .accessibilityIdentifier("Open Desktop")
-                HomeActionButton(title: "Open Agent Terminal", symbol: "sparkles", background: ModesView.agentBackground, compact: true, action: startAgent)
-                    .accessibilityIdentifier("Open Agent Terminal")
+                AgentLauncher(install: { showModes = true }) { title, open in
+                    HomeActionButton(title: title, symbol: "sparkles", background: ModesView.agentBackground, compact: true, action: open)
+                        .accessibilityIdentifier("Open Agent Terminal")
+                }
             }.fixedSize(horizontal: false, vertical: true)   // equal heights when a title wraps
         } else {
             HomeActionButton(title: startingRuntime ? "Starting Linux…" : "Start Linux", subtitle: "Boot the Linux runtime", symbol: "power",
@@ -657,13 +659,6 @@ struct ManagerView: View {
                 .disabled(startingRuntime || !LRRuntimeBridge.canStartRuntime())
                 .accessibilityIdentifier("Start Linux Runtime")
         }
-    }
-    /// The same launcher as Settings › Modes › Open Agent Terminal; without an
-    /// installed agent, Modes opens instead so one can be installed.
-    private func startAgent() {
-        if ModesView.agentInstalled(LRRuntimeBridge.modesStatus()), let controller = ModesView.agentTerminal() {
-            session = TerminalPresentation(controller: controller)
-        } else { showModes = true }
     }
     /// Green only when applications really use Metal: the last session routed
     /// them to the Metal bridge, or GPU mode on a distribution whose Mesa

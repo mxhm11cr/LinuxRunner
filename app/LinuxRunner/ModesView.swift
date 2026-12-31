@@ -7,8 +7,6 @@ import CoreImage
 // until the user taps it; modes.sh (GUISupport) runs the services and
 // desktop-profile.sh mode-* installs them from the distribution's packages.
 
-private struct ModeTerminal: Identifiable { let id = UUID(); let controller: TerminalViewController }
-
 struct LRMode: Identifiable {
     let id: String              // agent | rdp | ssh
     let title: String
@@ -24,7 +22,6 @@ struct ModesView: View {
     @State private var progress: String?
     @State private var busy: String?
     @State private var failure: [String: String] = [:]
-    @State private var terminal: ModeTerminal?
     @State private var copied: String?
     @State private var running = LRRuntimeBridge.isRunning()
     @State private var ticks = 0
@@ -100,7 +97,6 @@ struct ModesView: View {
         .navigationTitle("Modes")
         .onAppear { refresh(runStatus: true) }
         .onReceive(refreshTimer) { _ in ticks += 1; refresh(runStatus: ticks % 3 == 0 && busy == nil) }
-        .fullScreenCover(item: $terminal, onDismiss: { refresh(runStatus: true) }) { item in TerminalScreen(controller: item.controller) }
         .sheet(item: $folderEditor) { mode in
             NavigationView {
                 Form {
@@ -178,7 +174,7 @@ struct ModesView: View {
     // MARK: Cards
     private func installed(_ mode: LRMode) -> Bool {
         switch mode.id {
-        case "agent": return Self.agentInstalled(status)
+        case "agent": return !AgentSession.installed(status).isEmpty
         case "rdp": return status["rdp_installed"] == "1"
         case "ssh": return status["ssh_installed"] == "1"
         default: return status["\(mode.id)_installed"] == "1"
@@ -233,8 +229,8 @@ struct ModesView: View {
         switch mode.id {
         case "agent":
             HStack(spacing: 8) {
-                ForEach([("claude", "Claude Code"), ("codex", "Codex CLI"), ("opencode", "OpenCode")], id: \.0) { command, name in
-                    let present = (status["agents"] ?? "").split(separator: " ").contains(Substring(command))
+                ForEach(AgentSession.agents, id: \.id) { command, name in
+                    let present = AgentSession.installed(status).contains(command)
                     HStack(spacing: 4) {
                         Image(systemName: present ? "checkmark.circle.fill" : "circle.dashed").font(.caption2)
                         Text(name).font(.caption2.weight(.semibold)).lineLimit(1)
@@ -244,6 +240,7 @@ struct ModesView: View {
                     .background(Capsule().fill(Color(.tertiarySystemGroupedBackground)))
                 }
             }
+            if AgentSession.installed(status).count > 1 { AgentPicker(installed: AgentSession.installed(status)) }
         case "rdp" where active(mode):
             connectionBox(rows: [("Computer", "\(Self.wifiAddress() ?? "iPhone Wi-Fi address"):\(status["rdp.port"] ?? "3389")"),
                                  ("Password", LRRuntimeBridge.desktopSessionPassword() ?? "Open the desktop first")])
@@ -439,7 +436,7 @@ struct ModesView: View {
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(.tertiarySystemGroupedBackground)))
                 }.disabled(disabled)
             } else if mode.id == "agent" {
-                primary("Open Agent Terminal", symbol: "terminal.fill", colors: mode.colors) { openAgent() }.disabled(!running)
+                AgentLauncher { title, open in primary(title, symbol: "terminal.fill", colors: mode.colors, action: open) }.disabled(!running)
                 secondary("Update", symbol: "arrow.triangle.2.circlepath") { install(mode) }.disabled(disabled)
             } else if active(mode) {
                 primary(busy == mode.id ? "Stopping…" : "Stop", symbol: "stop.fill", colors: [.red, .orange]) { command(["stop", mode.id], mode) }.disabled(disabled)
@@ -473,7 +470,7 @@ struct ModesView: View {
     private func help(_ mode: LRMode) -> String {
         switch mode.id {
         case "agent":
-            return "Installs Node.js, git, ripgrep and Python, then Claude Code, Codex CLI and OpenCode from npm. Open Agent Terminal shows a menu of the installed agents and starts them in ~/Projects as your Linux user. Each agent asks you to sign in with your own account the first time; LinuxRunner does not see or store your keys. Agents run on LinuxRunner's interpreter, so they start slower than on a computer."
+            return "Installs Node.js, git, ripgrep and Python, then Claude Code, Codex CLI and OpenCode from npm. Open Agent Terminal asks once which one to use, then starts it in ~/Projects as your Linux user. Done hides the terminal and the agent keeps running; Resume Agent returns to it. Each agent asks you to sign in with your own account the first time; LinuxRunner does not see or store your keys. Agents run on LinuxRunner's interpreter, so they start slower than on a computer."
         case "rdp":
             return "Shares the desktop that is open in LinuxRunner with Remote Desktop clients: Windows Remote Desktop Connection, Microsoft's Windows App on Mac, iPad and Android, or Remmina on Linux. On a device on the same Wi-Fi, connect to the Computer address; when the LinuxRunner login screen appears, type the Password there (not in the app's own sign-in box). It changes each time the desktop starts. The iPhone and the computer see and control the same desktop."
         case "liftoff":
@@ -587,18 +584,7 @@ struct ModesView: View {
         return UIImage(cgImage: cg)
     }
 
-    private func openAgent() {
-        guard let controller = Self.agentTerminal() else { return }
-        terminal = ModeTerminal(controller: controller)
-    }
     // Shared with the Home screen.
-    static func agentInstalled(_ status: [String: String]) -> Bool {
-        !(status["agents"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
-    }
-    static func agentTerminal() -> TerminalViewController? {
-        let user = LRRuntimeBridge.defaultLinuxUser()
-        return LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user])
-    }
     static var agentBackground: LinearGradient { buttonBackground(modes.first { $0.id == "agent" }?.colors ?? []) }
     private static func buttonBackground(_ colors: [Color]) -> LinearGradient { LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing) }
 
@@ -619,6 +605,108 @@ struct ModesView: View {
     }
 }
 
+
+/// The one agent session shared by the Home screen and Settings › Modes. Done
+/// only hides its terminal; the agent keeps running until it quits.
+final class AgentSession: ObservableObject {
+    static let shared = AgentSession()
+    static let agents: [(id: String, name: String)] = [("claude", "Claude Code"), ("codex", "Codex CLI"), ("opencode", "OpenCode")]
+    private static let choiceKey = "LinuxRunnerModes.agent"
+    /// The agent to start; empty asks, and remembers the answer.
+    @Published var choice = UserDefaults.standard.string(forKey: AgentSession.choiceKey) ?? "" {
+        didSet { UserDefaults.standard.set(choice, forKey: Self.choiceKey) }
+    }
+    @Published private(set) var running = false
+    private(set) var controller: TerminalViewController?
+    private var exitObserver: NSObjectProtocol?
+
+    private init() {
+        exitObserver = NotificationCenter.default.addObserver(forName: Notification.Name("ProcessExitedNotification"), object: nil, queue: .main) { [weak self] _ in
+            // After the terminal has handled the same notification.
+            DispatchQueue.main.async { self?.update() }
+        }
+    }
+    static func installed(_ status: [String: String]) -> [String] {
+        let present = (status["agents"] ?? "").split(separator: " ").map(String.init)
+        return agents.map(\.id).filter(present.contains)
+    }
+    static func name(_ id: String) -> String { agents.first { $0.id == id }?.name ?? id }
+    /// The agent that starts without asking.
+    func preferred(_ installed: [String]) -> String? {
+        installed.contains(choice) ? choice : installed.count == 1 ? installed[0] : nil
+    }
+    func start(_ agent: String, continuing: Bool = false) -> TerminalViewController? {
+        controller?.endSession()
+        let user = LRRuntimeBridge.defaultLinuxUser()
+        controller = LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user, agent] + (continuing ? ["continue"] : []))
+        update()
+        return controller
+    }
+    private func update() {
+        let now = controller?.sessionRunning == true
+        if now != running { running = now }
+    }
+}
+
+struct AgentTerminal: Identifiable { let id = UUID(); let controller: TerminalViewController }
+
+/// Opens or resumes the agent session from any button.
+struct AgentLauncher<Label: View>: View {
+    var install: (() -> Void)?
+    @ViewBuilder let label: (_ title: String, _ open: @escaping () -> Void) -> Label
+    @ObservedObject private var session = AgentSession.shared
+    @State private var terminal: AgentTerminal?
+    @State private var choices: [String] = []
+    @State private var choosing = false
+    var body: some View {
+        label(session.running ? "Resume Agent" : "Open Agent Terminal", open)
+            .contextMenu {
+                if session.running {
+                    Button(role: .destructive) { open(new: true) } label: { SwiftUI.Label("End and Start New Session", systemImage: "plus") }
+                } else if session.preferred(AgentSession.installed(LRRuntimeBridge.modesStatus())) == "claude" {
+                    Button { start("claude", continuing: true) } label: { SwiftUI.Label("Continue Last Chat", systemImage: "arrow.uturn.backward") }
+                }
+            }
+            .confirmationDialog("Choose a Coding Agent", isPresented: $choosing, titleVisibility: .visible) {
+                ForEach(choices, id: \.self) { agent in
+                    Button(AgentSession.name(agent)) { session.choice = agent; start(agent) }
+                }
+            } message: { Text("LinuxRunner starts this one from now on. Change it in Settings › LinuxRunner Modes.") }
+            .fullScreenCover(item: $terminal) { item in TerminalScreen(controller: item.controller) }
+    }
+    private func open() { open(new: false) }
+    private func open(new: Bool) {
+        if !new, session.running, let controller = session.controller { terminal = AgentTerminal(controller: controller); return }
+        let installed = AgentSession.installed(LRRuntimeBridge.modesStatus())
+        if let agent = session.preferred(installed) { start(agent) }
+        else if installed.isEmpty { install?() }
+        else { choices = installed; choosing = true }
+    }
+    private func start(_ agent: String, continuing: Bool = false) {
+        if let controller = session.start(agent, continuing: continuing) { terminal = AgentTerminal(controller: controller) }
+    }
+}
+
+/// Settings › Modes › Agent Mode: which agent starts.
+struct AgentPicker: View {
+    let installed: [String]
+    @ObservedObject private var session = AgentSession.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Default Agent").font(.subheadline)
+                Spacer()
+                Picker("Default Agent", selection: Binding(get: { installed.contains(session.choice) ? session.choice : "" }, set: { session.choice = $0 })) {
+                    ForEach(installed, id: \.self) { Text(AgentSession.name($0)).tag($0) }
+                    Text("Ask Next Time").tag("")
+                }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("Default Agent")
+            }
+            if session.running { Text("Used when the next session starts.").font(.caption).foregroundColor(.secondary) }
+        }
+        .padding(.leading, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(.tertiarySystemGroupedBackground)))
+    }
+}
 
 /// Announces Pocket Cloud on the local network (Finder's sidebar, Files'
 /// Connect to Server suggestions) while it runs.

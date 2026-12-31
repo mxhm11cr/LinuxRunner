@@ -6,19 +6,24 @@ import Network
 import UserNotifications
 import AVFoundation
 
-/// Compact desktop status for the Home header. "Ready" is reported only when
-/// the session says the desktop passed its readiness checks and painted a
-/// frame; a running X server alone is "Starting".
+/// Compact status for the Home header. "Ready" is reported only when the
+/// session says the desktop passed its readiness checks and painted a frame; a
+/// running X server alone is "Starting". Without a desktop it shows the agent or
+/// Linux itself; the preview card below says that the desktop is stopped.
 struct HomeStatus: View {
     enum Phase: Equatable { case off, stopped, starting, ready, degraded }
     let phase: Phase
     var open: (() -> Void)?
     var stop: (() -> Void)?
+    @ObservedObject private var agent = AgentSession.shared
     private var color: Color {
-        switch phase { case .ready: return .green; case .degraded: return .yellow; case .starting: return .orange; case .stopped: return .gray; case .off: return .red }
+        switch phase { case .ready: return .green; case .degraded: return .yellow; case .starting: return .orange; case .stopped: return .green; case .off: return .red }
     }
     private var title: String {
-        switch phase { case .ready: return "Ready"; case .degraded: return "Limited"; case .starting: return "Starting"; case .stopped: return "Stopped"; case .off: return "Linux off" }
+        switch phase { case .ready: return "Ready"; case .degraded: return "Limited"; case .starting: return "Starting"; case .stopped: return agent.running ? "Agent running" : "Linux on"; case .off: return "Linux off" }
+    }
+    private var symbol: String {
+        switch phase { case .off: return "power"; case .stopped: return agent.running ? "sparkles" : "power"; default: return "desktopcomputer" }
     }
     var body: some View {
         Menu {
@@ -29,7 +34,7 @@ struct HomeStatus: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.opacity(0.18)).frame(width: 28, height: 28)
                     if phase == .starting { ProgressView().scaleEffect(0.6).tint(color) }
-                    else { Image(systemName: phase == .off ? "power" : "desktopcomputer").font(.system(size: 13, weight: .semibold)).foregroundColor(color) }
+                    else { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(color) }
                 }
                 Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                 Circle().fill(color).frame(width: 7, height: 7)
@@ -38,7 +43,7 @@ struct HomeStatus: View {
             .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
         }
         .disabled(open == nil && stop == nil)
-        .accessibilityLabel("Desktop status: \(title)")
+        .accessibilityLabel("Status: \(title)")
         .animation(.easeInOut(duration: 0.25), value: phase)
     }
 }

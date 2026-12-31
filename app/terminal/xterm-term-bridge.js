@@ -164,6 +164,8 @@
                 term.refresh(0, term.rows - 1);
             }
             native.resize();
+            // UIKit may have moved its offset while resizing; send ours again.
+            lastNativeScrollTop = null;
             scheduleScrollSync();
         });
     }

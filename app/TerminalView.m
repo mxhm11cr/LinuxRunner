@@ -349,7 +349,9 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     // Terminal output updates the indicator, not the user's scroll position.
-    if (self.updatingTerminalScroll)
+    // Neither does UIKit when it moves the offset because the view was resized:
+    // xterm.js would take it for scrolling up and stop following the output.
+    if (self.updatingTerminalScroll || self.scrollbarView.resizing)
         return;
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }

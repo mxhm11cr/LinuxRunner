@@ -13,6 +13,7 @@
 
 @property CGPoint contentViewOrigin;
 @property ScrollbarViewDelegate *outerDelegate;
+@property (nonatomic) BOOL resizing;
 
 @end
 
@@ -50,6 +51,20 @@
 - (void)setContentView:(UIView *)contentView {
     _contentView = contentView;
     self.contentViewOrigin = contentView.frame.origin;
+}
+
+- (void)setFrame:(CGRect)frame {
+    BOOL resizing = self.resizing;
+    self.resizing = resizing || !CGSizeEqualToSize(frame.size, self.frame.size);
+    [super setFrame:frame];
+    self.resizing = resizing;
+}
+
+- (void)setBounds:(CGRect)bounds {
+    BOOL resizing = self.resizing;
+    self.resizing = resizing || !CGSizeEqualToSize(bounds.size, self.bounds.size);
+    [super setBounds:bounds];
+    self.resizing = resizing;
 }
 
 - (void)layoutSubviews {

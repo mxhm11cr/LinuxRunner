@@ -1725,8 +1725,9 @@ final class IPhoneBridge: NSObject, UIImagePickerControllerDelegate, UINavigatio
             finish(level >= 0, level >= 0 ? "\(Int((level * 100).rounded()))% \(state)" : "", level >= 0 ? "" : "battery level unavailable")
         case "open":
             let target = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = URL(string: target), let scheme = url.scheme?.lowercased(), ["http", "https", "mailto", "tel", "sms", "maps", "facetime"].contains(scheme) else {
-                finish(false, "", "only http, https, mailto, tel, sms, maps and facetime links can be opened"); return
+            guard let url = URL(string: target), let scheme = url.scheme?.lowercased(),
+                  ["http", "https", "mailto", "tel", "sms", "maps", "facetime"].contains(scheme) || Self.isAppInstallLink(url) else {
+                finish(false, "", "only http, https, mailto, tel, sms, maps, facetime and itms-services app install links (with an https manifest) can be opened"); return
             }
             UIApplication.shared.open(url) { opened in finish(opened, "", opened ? "" : "iOS could not open the link") }
         case "share":
@@ -1767,6 +1768,16 @@ final class IPhoneBridge: NSObject, UIImagePickerControllerDelegate, UINavigatio
         default:
             finish(false, "", "unknown command")
         }
+    }
+
+    /// itms-services://?action=download-manifest&url=https://… and nothing else
+    /// of that scheme. iOS asks before it installs anything.
+    static func isAppInstallLink(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "itms-services",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.filter({ $0.name == "action" }).map(\.value) == ["download-manifest"] else { return false }
+        let manifests = items.filter { $0.name == "url" }.compactMap { $0.value.flatMap(URL.init(string:)) }
+        return manifests.count == 1 && manifests[0].scheme?.lowercased() == "https" && !(manifests[0].host ?? "").isEmpty
     }
 
     private var photoFinish: ((Bool, String, String) -> Void)?

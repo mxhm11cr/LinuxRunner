@@ -3213,6 +3213,14 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
 /*
  * Loads and Stores
  */
+
+// arm64 keeps a store-release before every later load-acquire, also of another
+// address (seq_cst atomics are STLR and LDAR). The load-acquire here is a plain
+// load with a DMB after it, so the DMB that orders the two goes after the store.
+static void gen_release_done(struct gen_state *state) {
+    gen(state, (unsigned long) gadget_dmb);
+}
+
 static int gen_ldst(struct gen_state *state, uint32_t insn) {
     // Normal-register LDR X unsigned-immediate saves its retry PC in the load
     // gadget itself (as does its LDR+CBZ/CBNZ fusion). Avoid a separate gadget
@@ -3263,7 +3271,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         // Perform atomic RMW (returns old value in _tmp)
         gen(state, (unsigned long) gadget_atomic_rmw);
         gen(state, rs | ((uint64_t)size << 8) | ((uint64_t)op << 16));
-        if (A) gen(state, (unsigned long) gadget_dmb);  // acquire barrier after
+        if (A || R) gen(state, (unsigned long) gadget_dmb);  // acquire, or see gen_release_done
 
         // Store old value to Rt
         gen(state, (unsigned long) gadget_store_reg);
@@ -3288,7 +3296,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         if (R) gen(state, (unsigned long) gadget_dmb);
         gen(state, (unsigned long) gadget_atomic_casp);
         gen(state, rs | ((uint64_t)rt << 8) | ((uint64_t)pair_size << 16));
-        if (A) gen(state, (unsigned long) gadget_dmb);
+        if (A || R) gen(state, (unsigned long) gadget_dmb);
         return 1;
     }
 
@@ -3313,7 +3321,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         // Perform CAS (returns old value in _tmp)
         gen(state, (unsigned long) gadget_atomic_cas);
         gen(state, rs | ((uint64_t)rt << 8) | ((uint64_t)size << 16));
-        if (A) gen(state, (unsigned long) gadget_dmb);  // acquire barrier after
+        if (A || R) gen(state, (unsigned long) gadget_dmb);  // acquire, or see gen_release_done
 
         // Store old value back to Rs (CAS writes old value to expected register)
         gen(state, (unsigned long) gadget_store_reg);
@@ -4086,6 +4094,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                 // STXP/STLXP - Pair store exclusive with status result in Rs
                 gen(state, (unsigned long) gadget_stxp_c);
                 gen(state, rs | ((uint64_t)rt << 8) | ((uint64_t)rt2 << 16) | ((uint64_t)size << 24));
+                if (o0) gen_release_done(state);
             }
             return 1;
         }
@@ -4128,6 +4137,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                 case 3: store_gadget = gadget_store64; break;
                 }
                 gen(state, (unsigned long) store_gadget);
+                gen_release_done(state);
                 // No Rs writeback for STLR/STLLR (non-exclusive)
             }
         } else if (L) {
@@ -4144,6 +4154,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             gen(state, rn | (0ULL << 8));  // offset = 0
             gen(state, (unsigned long) gadget_stxr);
             gen(state, rt | ((uint64_t)rs << 8) | ((uint64_t)size << 16));
+            if (o0) gen_release_done(state);
         }
         return 1;
     }

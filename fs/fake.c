@@ -302,6 +302,78 @@ static int fakefs_strip_caps_path(struct mount *mount, const char *path) {
     return err == _ENODATA || err == _EOPNOTSUPP ? 0 : err;
 }
 
+// The app can be killed between creating a host file and committing its record.
+// The guest then cannot see the file, but its name stays taken: creating it
+// fails and its directory cannot be removed.
+//
+// Whether the host has an entry with exactly this name. APFS treats names that
+// differ only in Unicode normalization (or case, on most Macs) as equal, so
+// EEXIST can also mean a different guest file, which must not be touched.
+static bool host_has_exact_name(struct mount *mount, const char *path) {
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    char parent[MAX_PATH];
+    snprintf(parent, sizeof(parent), "%.*s", slash ? (int) (slash - path) : 0, path);
+    int dir_fd = openat(mount->root_fd, fix_path(parent), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *dir = dir_fd < 0 ? NULL : fdopendir(dir_fd);
+    if (dir == NULL) {
+        if (dir_fd >= 0) close(dir_fd);
+        return false;
+    }
+    bool found = false;
+    struct dirent *entry;
+    while (!found && (entry = readdir(dir)) != NULL)
+        found = strcmp(entry->d_name, name) == 0;
+    closedir(dir);
+    return found;
+}
+
+static bool remove_host_entry(struct mount *mount, const char *path) {
+    return unlinkat(mount->root_fd, fix_path(path), 0) == 0 ||
+        unlinkat(mount->root_fd, fix_path(path), AT_REMOVEDIR) == 0;
+}
+
+// Remove a host file without a record, so that the guest can use its name.
+// Call in a write transaction: creators hold it from the host create to the
+// commit, so an entry without a record is not one that is being created.
+static bool remove_unrecorded(struct mount *mount, const char *path) {
+    if (is_under_bind_mount(path) || path_get_inode(&mount->fakefs, path) != 0)
+        return false;
+    return host_has_exact_name(mount, path) && remove_host_entry(mount, path);
+}
+
+// The same for everything in a directory that is empty for the guest.
+static bool remove_unrecorded_children(struct mount *mount, const char *path) {
+    if (is_under_bind_mount(path))
+        return false;
+    int dir_fd = openat(mount->root_fd, fix_path(path), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *dir = dir_fd < 0 ? NULL : fdopendir(dir_fd);
+    if (dir == NULL) {
+        if (dir_fd >= 0) close(dir_fd);
+        return false;
+    }
+    bool removable = true;
+    // First make sure that no entry has a record, then remove them.
+    for (int pass = 0; pass < 2 && removable; pass++) {
+        struct dirent *entry;
+        rewinddir(dir);
+        while (removable && (entry = readdir(dir)) != NULL) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+                continue;
+            char child[MAX_PATH];
+            int length = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+            if (length < 0 || (size_t) length >= sizeof(child))
+                removable = false;
+            else if (pass == 0)
+                removable = path_get_inode(&mount->fakefs, child) == 0 && !is_under_bind_mount(child);
+            else
+                removable = remove_host_entry(mount, child);
+        }
+    }
+    closedir(dir);
+    return removable;
+}
+
 static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, int mode) {
     struct fakefs_db *fs = &mount->fakefs;
 
@@ -317,6 +389,7 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
      * instead of relying on symlink traversal (which iOS sandbox may block). */
     char host_abs[PATH_MAX];
     struct fd *fd;
+    bool writing = false;
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
         int real_flags = 0;
         if (flags & O_RDONLY_) real_flags |= O_RDONLY;
@@ -341,15 +414,27 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         fd->real_fd = fd_no;
         fd->dir = NULL;
     } else {
+        // Create the host file and its record in one transaction. Not without
+        // O_EXCL: opening an existing FIFO can block.
+        writing = (flags & O_CREAT_) && (flags & O_EXCL_);
+        if (writing)
+            db_begin_write(fs);
         fd = realfs.open(mount, path, flags, 0666);
-        if (IS_ERR(fd))
+        if (writing && PTR_ERR(fd) == _EEXIST && remove_unrecorded(mount, path))
+            fd = realfs.open(mount, path, flags, 0666);
+        if (IS_ERR(fd)) {
+            if (writing)
+                db_rollback(fs);
             return fd;
+        }
     }
     // Plain opens only read metadata; avoid acquiring SQLite's writer lock.
-    if (flags & O_CREAT_)
-        db_begin_write(fs);
-    else
+    if (flags & O_CREAT_) {
+        if (!writing)
+            db_begin_write(fs);
+    } else {
         db_begin_read(fs);
+    }
     fd->fake_inode = path_get_inode(fs, path);
     if (flags & O_CREAT_) {
         struct ish_stat ishstat;
@@ -418,6 +503,8 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
         return _EROFS;
     db_begin_write(fs);
     int err = realfs.link(mount, src, dst);
+    if (err == _EEXIST && remove_unrecorded(mount, dst))
+        err = realfs.link(mount, src, dst);
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -455,6 +542,8 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
         bind_mount_ensure_inode(fs, mount, path);
     db_begin_write(fs);
     int err = realfs.rmdir(mount, path);
+    if (err == _ENOTEMPTY && remove_unrecorded_children(mount, path))
+        err = realfs.rmdir(mount, path);
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -490,6 +579,8 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     db_begin_write(fs);
     // create a file containing the target
     int fd = openat(mount->root_fd, fix_path(link), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0 && errno == EEXIST && remove_unrecorded(mount, link))
+        fd = openat(mount->root_fd, fix_path(link), O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) {
         db_rollback(fs);
         return errno_map();
@@ -524,11 +615,14 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
         real_mode |= S_IFREG;
     else
         real_mode |= mode & S_IFMT;
+    db_begin_write(fs);
     int err = realfs.mknod(mount, path, real_mode, 0);
+    if (err == _EEXIST && remove_unrecorded(mount, path))
+        err = realfs.mknod(mount, path, real_mode, 0);
     if (err < 0 && err != _EEXIST) {
+        db_rollback(fs);
         return err;
     }
-    db_begin_write(fs);
     struct ish_stat stat;
     stat.mode = mode;
     stat.uid = current->euid;
@@ -701,6 +795,8 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
         return _EROFS;
     db_begin_write(fs);
     int err = realfs.mkdir(mount, path, 0777);
+    if (err == _EEXIST && remove_unrecorded(mount, path))
+        err = realfs.mkdir(mount, path, 0777);
     if (err < 0) {
         db_rollback(fs);
         return err;

@@ -113,4 +113,9 @@ void poll_destroy(struct poll *poll);
 // for fd_close
 void poll_cleanup_fd(struct fd *fd);
 
+struct fd;
+// For files that never make you wait, such as those in procfs and tmpfs. Linux
+// reports every file without its own poll as ready to read and write.
+int poll_always_ready(struct fd *fd);
+
 #endif

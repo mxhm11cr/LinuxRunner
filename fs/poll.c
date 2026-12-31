@@ -123,6 +123,10 @@ struct poll *poll_create() {
     return poll;
 }
 
+int poll_always_ready(struct fd *UNUSED(fd)) {
+    return POLL_READ | POLL_WRITE;
+}
+
 static inline bool poll_fd_is_real(struct poll_fd *pollfd) {
     // poll/select accept regular files and directories as immediately ready,
     // but the host epoll backend rejects their registration with EPERM. Keep

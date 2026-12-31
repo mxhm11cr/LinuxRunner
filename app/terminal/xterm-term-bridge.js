@@ -96,6 +96,9 @@
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    let touchGesture = null;
+    let glideFrame = null;
+    let settleTimer = null;
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -194,6 +197,8 @@
             return term.getSelection();
         },
         beginSelection(x, y) {
+            if (touchGesture)
+                touchGesture.selecting = true;
             selectionAnchor = selectionCell(x, y);
             if (selectionAnchor)
                 term.select(selectionAnchor.col, selectionAnchor.row, 1);
@@ -229,6 +234,11 @@
             // offset back to the rounded row when acknowledging this request.
             nativeScrollRequest = {buffer, line, cellHeight};
             term.scrollToLine(line);
+            // xterm.js scrolls by whole rows. Shift the picture by the rest, so
+            // it follows the finger, and settle on the row when scrolling ends.
+            shiftScreen(line * cellHeight - Math.min(top, buffer.baseY * cellHeight));
+            clearTimeout(settleTimer);
+            settleTimer = setTimeout(() => shiftScreen(0, true), 150);
             scheduleScrollSync();
         },
         async updateStyle(newStyle) {
@@ -291,15 +301,42 @@
     }
 
     function installFocusBridge() {
+        // Do not cancel touchstart: WebKit then also cancels the native gestures
+        // above this view, UIKit's scrolling and the long press that selects.
         terminalElement.addEventListener('touchstart', (event) => {
-            if (!term.hasSelection())
-                event.preventDefault();
-        }, {capture: true});
+            const touch = event.touches.length === 1 ? event.touches[0] : null;
+            cancelAnimationFrame(glideFrame);
+            touchGesture = touch && {x: touch.clientX, y: touch.clientY, lastY: touch.clientY, lastTime: event.timeStamp,
+                                     velocity: 0, moved: false, selecting: false, rows: 0};
+        }, {capture: true, passive: true});
+        terminalElement.addEventListener('touchmove', (event) => {
+            const touch = event.touches[0];
+            if (!touchGesture || touchGesture.selecting || event.touches.length !== 1)
+                return;
+            if (Math.hypot(touch.clientX - touchGesture.x, touch.clientY - touchGesture.y) > 10)
+                touchGesture.moved = true;
+            const distance = touchGesture.lastY - touch.clientY;
+            const elapsed = Math.max(1, event.timeStamp - touchGesture.lastTime);
+            touchGesture.velocity = 0.6 * distance / elapsed + 0.4 * touchGesture.velocity;
+            touchGesture.lastY = touch.clientY;
+            touchGesture.lastTime = event.timeStamp;
+            if (touchGesture.moved)
+                scrollApplication(touchGesture, distance, touch.clientX, touch.clientY);
+        }, {capture: true, passive: true});
+        terminalElement.addEventListener('touchcancel', () => { touchGesture = null; }, {capture: true, passive: true});
         terminalElement.addEventListener('touchend', (event) => {
-            if (term.hasSelection())
-                term.clearSelection();
+            const tap = touchGesture && !touchGesture.moved && !touchGesture.selecting;
+            if (touchGesture?.moved && !touchGesture.selecting && event.timeStamp - touchGesture.lastTime < 60)
+                glideApplication(touchGesture);
+            touchGesture = null;
             event.preventDefault();
             event.stopImmediatePropagation();
+            // Only a tap clears the selection and shows the keyboard, not the
+            // end of a scroll or of the long press that made the selection.
+            if (!tap)
+                return;
+            if (term.hasSelection())
+                term.clearSelection();
             native.focus();
         }, {capture: true});
         terminalElement.addEventListener('mousedown', (event) => {
@@ -309,6 +346,106 @@
         }, {capture: true});
         terminalElement.addEventListener('focus', () => native.syncFocus());
         terminalElement.addEventListener('blur', () => native.syncFocus());
+    }
+
+    // Full-screen programs (less, vim, Claude Code) have no scrollback for UIKit
+    // to scroll. Give them what a mouse wheel would: xterm.js turns wheel events
+    // into mouse reports, or into arrow keys if the program does not use the mouse.
+    function scrollApplication(gesture, distance, clientX, clientY) {
+        const {height} = getCellSize();
+        if (!height || (term.buffer.active.type !== 'alternate' && term.modes.mouseTrackingMode === 'none'))
+            return false;
+        gesture.rows += distance / height;
+        const rows = Math.trunc(gesture.rows);
+        gesture.rows -= rows;
+        if (!rows)
+            return true;
+        const target = terminalElement.querySelector('.xterm-screen');
+        // disableStdin also drops mouse reports; allow them for these events only.
+        term.options.disableStdin = false;
+        try {
+            for (let i = 0; i < Math.abs(rows); i++) {
+                target?.dispatchEvent(new WheelEvent('wheel', {
+                    deltaY: Math.sign(rows), deltaMode: WheelEvent.DOM_DELTA_LINE,
+                    clientX, clientY, bubbles: true, cancelable: true,
+                }));
+            }
+        } finally {
+            term.options.disableStdin = true;
+        }
+        return true;
+    }
+
+    // Lets a full-screen program scroll on after a flick, slowing down as UIKit does.
+    function glideApplication(gesture) {
+        const limit = 1.2;   // px/ms; a slow program must not fall far behind
+        let velocity = Math.max(-limit, Math.min(limit, gesture.velocity));
+        let last = performance.now();
+        const step = (now) => {
+            const elapsed = Math.min(50, now - last);
+            last = now;
+            if (Math.abs(velocity) < 0.03 || !scrollApplication(gesture, velocity * elapsed, gesture.x, gesture.y))
+                return;
+            velocity *= Math.pow(0.996, elapsed);
+            glideFrame = requestAnimationFrame(step);
+        };
+        glideFrame = requestAnimationFrame(step);
+    }
+
+    function shiftScreen(offset, animated = false) {
+        const screen = terminalElement.querySelector('.xterm-screen');
+        if (!screen)
+            return;
+        const ratio = window.devicePixelRatio || 1;
+        const pixels = Math.round(offset * ratio) / ratio;
+        screen.style.transition = animated ? 'transform 120ms ease-out' : 'none';
+        screen.style.transform = pixels ? `translateY(${pixels}px)` : '';
+    }
+
+    // The selection layer lies over the text. Blending keeps the text readable:
+    // on dark themes it only brightens (screen), on light ones it only darkens
+    // (multiply). The color is picked for each theme so that the highlight
+    // stands out from the background and the text from the highlight.
+    function applySelectionStyle(style) {
+        const {color, blend} = selectionStyle(style.foregroundColor, style.backgroundColor);
+        document.documentElement.style.setProperty('--terminal-selection-blend', blend);
+        // xterm.js replaces the alpha of an opaque selection color, so stay just below.
+        return `rgba(${color.join(', ')}, 0.99)`;
+    }
+
+    function selectionStyle(foreground, background) {
+        const fg = parseColor(foreground) || [255, 255, 255];
+        const bg = parseColor(background) || [0, 0, 0];
+        const dark = luminance(bg) < luminance(fg);
+        const blended = (below, over) => below.map((v, i) => dark ? 255 - (255 - v) * (255 - over[i]) / 255 : v * over[i] / 255);
+        let best = null;
+        for (const hue of [[60, 130, 255], [255, 150, 40], [40, 200, 120]]) {
+            for (let strength = 0.1; strength <= 1.001; strength += 0.05) {
+                const color = hue.map((v) => Math.round(dark ? v * strength : 255 - (255 - v) * strength));
+                const highlight = blended(bg, color);
+                const score = Math.min(1, contrast(highlight, bg) / 1.9, contrast(blended(fg, color), highlight) / 4.5);
+                if (!best || score > best.score + 0.001)
+                    best = {color, score};
+            }
+        }
+        return {color: best.color, blend: dark ? 'screen' : 'multiply'};
+    }
+
+    function parseColor(value) {
+        let hex = /^#([0-9a-f]{6}|[0-9a-f]{3})/i.exec(value || '')?.[1];
+        if (hex?.length === 3)
+            hex = [...hex].map((c) => c + c).join('');
+        return hex ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) : null;
+    }
+
+    function luminance(color) {
+        const [r, g, b] = color.map((v) => v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    function contrast(a, b) {
+        const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+        return (high + 0.05) / (low + 0.05);
     }
 
     function installLigatures() {
@@ -393,6 +530,7 @@
         nativeScrollRequest = null;
         if (!acknowledgesNativeScroll && scrollTop !== lastNativeScrollTop) {
             native.newScrollTop(scrollTop);
+            shiftScreen(0);
         }
         lastNativeScrollTop = scrollTop;
     }
@@ -486,8 +624,7 @@
             background: style.backgroundColor,
             cursor: style.cursorColor || style.foregroundColor,
             cursorAccent: style.backgroundColor,
-            selectionBackground: style.foregroundColor,
-            selectionForeground: style.backgroundColor,
+            selectionBackground: applySelectionStyle(style),
         };
         if (Array.isArray(style.colorPaletteOverrides)) {
             for (let i = 0; i < Math.min(ansiColorNames.length, style.colorPaletteOverrides.length); i++)

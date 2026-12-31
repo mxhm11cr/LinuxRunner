@@ -87,15 +87,23 @@ if [[ $mode == unsigned ]]; then
     # no signature at all.
     # JIT-capable builds carry the built-in JIT helper (StikJIT) as an app extension.
     if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then scripts/build-jit-helper.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"; fi
+    # LINUXRUNNER_TUNNEL=YES: the built-in JIT brings its own loopback tunnel. Off by
+    # default: it needs a Network Extension entitlement free Apple accounts cannot sign.
+    if [[ ${LINUXRUNNER_TUNNEL:-NO} == YES ]]; then
+        [[ ${LINUXRUNNER_JIT:-NO} == YES ]] || { echo "LINUXRUNNER_TUNNEL needs LINUXRUNNER_JIT=YES" >&2; exit 1; }
+        scripts/build-jit-tunnel.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"
+    fi
     if [[ -n ${LINUXRUNNER_VENUS_DEPS:-} ]]; then
         mkdir -p "$app/Frameworks"
         ditto "$LINUXRUNNER_VENUS_DEPS/KosmicKrisp.framework" "$app/Frameworks/KosmicKrisp.framework"
         codesign --force --sign - --timestamp=none "$app/Frameworks/KosmicKrisp.framework"
     fi
-    python3 - "$staging/entitlements.plist" "${BUNDLE_ID:-dev.linuxrunner.app}" "$diagnostic" <<'PYADHOC'
+    python3 - "$staging/entitlements.plist" "${BUNDLE_ID:-dev.linuxrunner.app}" "$diagnostic" "${LINUXRUNNER_TUNNEL:-NO}" <<'PYADHOC'
 import plistlib, sys
+entitlements = {} if sys.argv[3] == 'YES' else {'com.apple.security.application-groups': ['group.' + sys.argv[2]]}
+if sys.argv[4] == 'YES': entitlements['com.apple.developer.networking.networkextension'] = ['packet-tunnel-provider']
 with open(sys.argv[1], 'wb') as out:
-    plistlib.dump({} if sys.argv[3] == 'YES' else {'com.apple.security.application-groups': ['group.' + sys.argv[2]]}, out)
+    plistlib.dump(entitlements, out)
 PYADHOC
     # Retain exactly the signed executable shipped in the IPA, so the archive
     # provenance check remains byte-for-byte strict after ad-hoc signing.
@@ -110,7 +118,7 @@ PYADHOC
     python3 scripts/validate-ipa.py "$ipa" --report "$release/$artifact.validation.json" ||
         { echo 'IPA validation failed; do not publish this artifact.' >&2; exit 1; }
     printf 'UNSIGNED IPA (ad-hoc signed, no Apple signature). Requires signing and provisioning before physical-device installation.\nBundle ID: %s\nApp group: group.%s\nEmbedded extensions: %s\nPrivate Application Support fallback: supported\n' \
-        "${BUNDLE_ID:-dev.linuxrunner.app}" "${BUNDLE_ID:-dev.linuxrunner.app}" "$([[ -d $app/PlugIns/LinuxRunnerJITHelper.appex ]] && echo "LinuxRunnerJITHelper.appex (${BUNDLE_ID:-dev.linuxrunner.app}.JITHelper, built-in JIT; keep app extensions when signing)" || echo none)" > "$release/SIGNING-STATUS.txt"
+        "${BUNDLE_ID:-dev.linuxrunner.app}" "${BUNDLE_ID:-dev.linuxrunner.app}" "$([[ -d $app/PlugIns/LinuxRunnerJITHelper.appex ]] && echo "LinuxRunnerJITHelper.appex (${BUNDLE_ID:-dev.linuxrunner.app}.JITHelper, built-in JIT; keep app extensions when signing)" || echo none)$([[ -d $app/PlugIns/LinuxRunnerTunnel.appex ]] && echo ", LinuxRunnerTunnel.appex (${BUNDLE_ID:-dev.linuxrunner.app}.Tunnel; needs the packet-tunnel-provider entitlement)")" > "$release/SIGNING-STATUS.txt"
 else
     options="${EXPORT_OPTIONS_PLIST:-$release/ExportOptions.plist}"
     if [[ -z ${EXPORT_OPTIONS_PLIST:-} ]]; then

@@ -41,6 +41,10 @@ Not used: private APIs (`csops` / `CS_DEBUGGED` is not read; the debugger check 
 pairing files, Bonjour/local-network permissions and its own target; StikJIT states no license), any bypass
 of code signing. Signing tools must keep `get-task-allow` for a debugger to attach.
 
+## Built-in tunnel (optional)
+
+Builds with `LINUXRUNNER_TUNNEL=YES` embed `LinuxRunnerTunnel.appex`, a packet tunnel that routes only `10.7.0.1` and returns its packets to the device with source and destination exchanged. `BuiltInTunnel` connects it before each built-in helper request and disconnects it when the helper answers. An already connected LocalDevVPN is used instead. iOS asks once to allow the VPN configuration and permits one such VPN at a time, so another VPN is disconnected meanwhile.
+
 ## Verification so far (Mac only)
 
 - `jit_smoke.sh`: MAP_JIT and dual mapping on Alpine, Debian, Arch — 6/6 PASS with the changed `jit.c`.

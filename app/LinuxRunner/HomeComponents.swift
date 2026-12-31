@@ -3,6 +3,7 @@ import os
 import CryptoKit
 import dnssd
 import Network
+import NetworkExtension
 import UserNotifications
 import AVFoundation
 
@@ -1318,7 +1319,7 @@ enum RemotePairingPort {
         }
         browser.browseResultsChangedHandler = { results, _ in
             guard !finished else { return }
-            let candidates = results.compactMap { result -> (NWEndpoint, Bool)? in
+            let candidates = results.compactMap { result -> (Network.NWEndpoint, Bool)? in
                 guard case .service = result.endpoint else { return nil }
                 return (result.endpoint, result.interfaces.contains { $0.name.hasPrefix("lo") })
             }
@@ -1344,6 +1345,79 @@ enum RemotePairingPort {
         browser.stateUpdateHandler = { state in if case .failed = state { finish(nil) } }
         browser.start(queue: queue)
         queue.asyncAfter(deadline: .now() + timeout) { finish(nil) }
+    }
+}
+
+/// The loopback tunnel inside this installation (LinuxRunnerTunnel.appex, builds
+/// with LINUXRUNNER_TUNNEL=YES). It does LocalDevVPN's job for the built-in JIT
+/// and is connected only while the JIT helper works. iOS asks once to allow the
+/// VPN configuration.
+@MainActor final class BuiltInTunnel {
+    static let shared = BuiltInTunnel()
+    /// Why the tunnel could not be used the last time, or nil.
+    private(set) var lastFailure: String?
+    private var manager: NETunnelProviderManager?
+    static let providerIdentifier: String? =
+        Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appendingPathComponent("LinuxRunnerTunnel.appex"))?.bundleIdentifier }
+    static var isEmbedded: Bool { providerIdentifier != nil }
+
+    /// Another loopback VPN (LocalDevVPN) is up: its interface has one of the
+    /// addresses it uses by default.
+    private static var externalLoopbackConnected: Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        for item in sequence(first: list, next: { $0?.pointee.ifa_next }) {
+            guard let entry = item?.pointee, let address = entry.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: entry.ifa_name).hasPrefix("utun") else { continue }
+            let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            if value == 0x0A07_0101 || value == 0x0A07_0000 { return true }   // 10.7.1.1, 10.7.0.0
+        }
+        return false
+    }
+
+    /// Connects the tunnel. True when it is up and the caller must close() it;
+    /// false when there is none or another loopback VPN is used instead.
+    func open() async -> Bool {
+        lastFailure = nil
+        guard let identifier = Self.providerIdentifier else { return false }
+        do {
+            let known = try await NETunnelProviderManager.loadAllFromPreferences()
+                .first { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == identifier }
+            if known?.connection.status != .connected && Self.externalLoopbackConnected { return false }
+            let manager = known ?? NETunnelProviderManager()
+            self.manager = manager
+            if known == nil || !manager.isEnabled {
+                let configuration = NETunnelProviderProtocol()
+                configuration.providerBundleIdentifier = identifier
+                configuration.serverAddress = "This device"
+                manager.protocolConfiguration = configuration
+                manager.localizedDescription = "LinuxRunner JIT"
+                manager.isEnabled = true
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()   // a new configuration starts only after a reload
+            }
+            if manager.connection.status != .connected { try manager.connection.startVPNTunnel() }
+            for attempt in 0..<150 {
+                switch manager.connection.status {
+                case .connected:
+                    LRRuntimeBridge.logCategory("JIT", event: "built-in tunnel connected")
+                    return true
+                case .disconnected where attempt > 30, .invalid: throw NEVPNError(.connectionFailed)
+                default: try await Task.sleep(nanoseconds: 100_000_000)
+                }
+            }
+            manager.connection.stopVPNTunnel()
+            throw NEVPNError(.connectionFailed)
+        } catch {
+            lastFailure = error.localizedDescription
+            LRRuntimeBridge.logCategory("JIT", event: "built-in tunnel unavailable: \(error)")
+            return false
+        }
+    }
+    func close() {
+        manager?.connection.stopVPNTunnel()
+        LRRuntimeBridge.logCategory("JIT", event: "built-in tunnel closed")
     }
 }
 
@@ -1408,13 +1482,24 @@ enum RemotePairingPort {
 
     func send(_ operation: String, completion: @escaping (Reply) -> Void) {
         if operation == "reset" || Self.unavailableReason != nil { dispatch(operation, port: nil, completion: completion); return }
+        Task { @MainActor in
+            guard await BuiltInTunnel.shared.open() else { self.locateAndDispatch(operation, completion: completion); return }
+            var open = true
+            let close = { if open { open = false; BuiltInTunnel.shared.close() } }
+            // The helper always answers; this only bounds a tunnel left by one that hangs.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 300) { close() }
+            self.locateAndDispatch(operation) { reply in close(); completion(reply) }
+        }
+    }
+    private func locateAndDispatch(_ operation: String, completion: @escaping (Reply) -> Void) {
         RemotePairingPort.discover { [weak self] port, source in
             self?.dispatch(operation, port: port) { reply in
                 guard !reply.ok, reply.message.contains("Timed out connecting") || reply.message.contains("Connection refused") else { completion(reply); return }
                 let hint = source == "Bonjour"
                     ? " This iPhone's remote pairing service was found at port \(port), but it did not answer through LocalDevVPN: connect LocalDevVPN (on Wi-Fi, not cellular), turn off any other VPN, then Check Setup again."
                     : " This iPhone did not advertise its remote pairing service, so the default port \(port) was tried. Connect LocalDevVPN on Wi-Fi, allow Local Network access for LinuxRunner (Settings › Privacy & Security › Local Network), turn off any other VPN, and pair again if it still fails."
-                completion(Reply(ok: false, message: reply.message + hint, txm: reply.txm))
+                let tunnel = BuiltInTunnel.shared.lastFailure.map { " LinuxRunner's own tunnel could not start: \($0)" } ?? ""
+                completion(Reply(ok: false, message: reply.message + hint + tunnel, txm: reply.txm))
             }
         }
     }
@@ -1459,7 +1544,7 @@ enum RemotePairingPort {
 
     /// Checks LocalDevVPN, the pairing and the Developer Disk Image.
     func prepare() {
-        busy = "Preparing"; lastMessage = "Connecting through LocalDevVPN and checking the Developer Disk Image (the first time it downloads it)…"; lastOK = false
+        busy = "Preparing"; lastMessage = "Connecting to this device's developer services and checking the Developer Disk Image (the first time it downloads it)…"; lastOK = false
         send("prepare") { [weak self] reply in
             self?.busy = nil; self?.lastOK = reply.ok; self?.lastMessage = reply.message
             LRRuntimeBridge.logCategory("JIT", event: "built-in helper: prepare ok=\(reply.ok) \(reply.message)")

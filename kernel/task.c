@@ -294,6 +294,7 @@ static void flush_deferred_frees(void) {
 }
 
 void task_destroy(struct task *task) {
+    sockrestart_forget_task(task);
     list_remove(&task->siblings);
     pid_get(task->pid)->task = NULL;
 

@@ -208,7 +208,6 @@ do_exec:
         static const char *inject_vars[] = {
             "GODEBUG=asyncpreemptoff=1",  // Disable Go async preemption
             "GOMAXPROCS=2",               // Limit Go thread count
-            "NO_COLOR=1",                 // Disable color output
             "PYTHONMALLOC=malloc",        // Bypass pymalloc arenas
             "PYTHONDONTWRITEBYTECODE=1",  // Skip .pyc generation
         };

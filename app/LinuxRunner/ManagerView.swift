@@ -622,7 +622,7 @@ struct ManagerView: View {
                     if let environment = activeEnvironment {
                         NavigationLink(destination: files(environment)) { HomeTile(title: "Files", symbol: "folder.fill", colors: [.cyan, .blue]) }.buttonStyle(HomeTileStyle())
                     } else { HomeTile(title: "Files", symbol: "folder.fill", colors: [.cyan, .blue]).opacity(0.4) }
-                    NavigationLink(destination: GraphicsSettingsView()) { HomeTile(title: "GPU", symbol: "cpu.fill", colors: [.green, .teal], badge: gpuInUse) }.buttonStyle(HomeTileStyle())
+                    NavigationLink(destination: GraphicsSettingsView()) { HomeTile(title: "GPU", symbol: "cpu.fill", colors: [.green, .teal]) }.buttonStyle(HomeTileStyle())
                     NavigationLink(destination: DevicesView()) { HomeTile(title: "Devices", symbol: "cable.connector", colors: [.orange, .red]) }.buttonStyle(HomeTileStyle())
                     NavigationLink(destination: GuestCrashListView()) { HomeTile(title: "Diagnostics", symbol: "stethoscope", colors: [.pink, .purple]) }.buttonStyle(HomeTileStyle())
                 }
@@ -657,14 +657,6 @@ struct ManagerView: View {
         .buttonStyle(HomeTileStyle())
         .disabled(running ? false : (startingRuntime || !LRRuntimeBridge.canStartRuntime()))
         .accessibilityIdentifier(running ? "Open Desktop" : "Start Linux Runtime")
-    }
-    /// Green only when applications really use Metal: the last session routed
-    /// them to the Metal bridge, or GPU mode on a distribution whose Mesa
-    /// passed the bridge contract (others run on Mesa). The virgl device alone
-    /// serves only the Hyprland/Wayfire compositors, so it does not count here.
-    private var gpuInUse: Bool {
-        if let routing = LRRuntimeBridge.graphicsSummary()["routing"] as? String { return routing.contains("active=mesa-metal") }
-        return graphicsMode != "mesa" && ["debian", "ubuntu", "kali", "fedora", "arch", "archarm"].contains(LRRuntimeBridge.activeDistributionID() ?? "")
     }
     private var desktopUserWarning: String? {
         guard desktopAlive, let user = desktopSummary["user"] as? String else { return nil }

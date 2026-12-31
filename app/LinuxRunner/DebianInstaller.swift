@@ -42,7 +42,7 @@ private final class InstallCancellation: @unchecked Sendable {
     func check() -> Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 }
 @MainActor final class DebianInstaller: ObservableObject {
-    @Published var message = "Debian 13.7 ARM64 · authenticated official packages"
+    @Published var message = "Debian 13.8 ARM64 · authenticated official packages"
     @Published var fraction = 0.0 { didSet { if let longTask { LongTaskCenter.shared.update(longTask, detail: message, fraction: fraction) } } }
     private var longTask: String?
     private func trackLongTask(_ title: String) {
@@ -158,7 +158,7 @@ struct DebianInstallerView: View {
     let completion: (LinuxEnvironment) -> Void
     var body: some View {
         List {
-            Text("Debian GNU/Linux 13.7 (trixie) · ARM64")
+            Text("Debian GNU/Linux 13.8 (trixie) · ARM64")
             Text("Downloads official Debian packages from a bundled manifest authenticated against Debian's signed release and SHA-256 package index. Requires at least 1 GB free space. Alpine remains installed.").font(.footnote)
             Text(installer.message)
             if installer.running { ProgressView(value: installer.fraction); Button("Cancel Installation") { installer.cancel() } }

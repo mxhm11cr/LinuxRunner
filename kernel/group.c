@@ -88,7 +88,10 @@ void task_leave_session(struct task *task) {
     list_remove_safe(&group->session);
     if (group->tty) {
         lock(&ttys_lock);
-        if (list_empty(&pid_get(group->sid)->session)) {
+        // pid_get returns NULL once nothing uses the number: the session leader
+        // was reaped before this last member.
+        struct pid *session = pid_get(group->sid);
+        if (session == NULL || list_empty(&session->session)) {
             lock(&group->tty->lock);
             group->tty->session = 0;
             unlock(&group->tty->lock);

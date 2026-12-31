@@ -18,8 +18,16 @@ struct fd;
 
 void sockrestart_begin_listen(struct fd *sock);
 void sockrestart_end_listen(struct fd *sock);
-void sockrestart_begin_listen_wait(struct fd *sock);
+// Returns whether the wait was counted (only sockets are). Every counted wait
+// must be ended exactly once, by the same task.
+bool sockrestart_begin_listen_wait(struct fd *sock);
 void sockrestart_end_listen_wait(struct fd *sock);
+// End counted waits without looking at the fds again. For callers whose set of
+// fds can change while they wait (epoll_ctl from another thread).
+void sockrestart_end_listen_waits(int count);
+// The task is going away: drop it from the list of waiting tasks.
+struct task;
+void sockrestart_forget_task(struct task *task);
 bool sockrestart_should_restart_listen_wait(void);
 void sockrestart_on_suspend(void);
 void sockrestart_on_resume(void);

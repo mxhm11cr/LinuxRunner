@@ -474,8 +474,13 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         }
 
         // wait for a ready notification
+        // poll_fds can change while the lock is released (epoll_ctl from another
+        // thread), so remember how many waits were counted. Walking the list
+        // again to end them left the count unbalanced and this task on the list
+        // of waiting tasks after it had been freed.
+        int listen_waits = 0;
         list_for_each_entry(&poll_->poll_fds, poll_fd, fds) {
-            sockrestart_begin_listen_wait(poll_fd->fd);
+            listen_waits += sockrestart_begin_listen_wait(poll_fd->fd);
         }
         unlock(&poll_->lock);
         int err;
@@ -492,7 +497,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
             if (now.tv_sec > deadline.tv_sec ||
                 (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
                 lock(&poll_->lock);
-                list_for_each_entry(&poll_->poll_fds, poll_fd, fds) sockrestart_end_listen_wait(poll_fd->fd);
+                sockrestart_end_listen_waits(listen_waits);
                 break;
             }
             remaining.tv_sec = deadline.tv_sec - now.tv_sec;
@@ -522,9 +527,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         // fd readiness and signal pending.
         if (err == 0 && wait_timeout == &bounded_timeout) {
             lock(&poll_->lock);
-            list_for_each_entry(&poll_->poll_fds, poll_fd, fds) {
-                sockrestart_end_listen_wait(poll_fd->fd);
-            }
+            sockrestart_end_listen_waits(listen_waits);
             // Check for group exit so blocking threads unblock promptly
             if (current->group->doing_group_exit) {
                 res = _EINTR;
@@ -535,9 +538,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
             continue;
         }
         lock(&poll_->lock);
-        list_for_each_entry(&poll_->poll_fds, poll_fd, fds) {
-            sockrestart_end_listen_wait(poll_fd->fd);
-        }
+        sockrestart_end_listen_waits(listen_waits);
 
         if (err < 0) {
             errno = saved_errno;

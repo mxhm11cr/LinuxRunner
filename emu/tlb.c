@@ -50,12 +50,29 @@ void tlb_free(struct tlb *tlb) {
     free(tlb);
 }
 
+// Translate both pages of an access that crosses a page boundary. Translating
+// one page can release mem->lock (CoW, demand-zero, stack growth), and another
+// thread can then replace the page behind the pointer that we already have.
+// Mappings only change under the write lock, so when the generation did not
+// advance, both pointers stay valid for as long as the caller holds the lock.
+static bool tlb_cross_page_ptrs(struct tlb *tlb, addr_t addr, int type, char **ptr1, char **ptr2) {
+    addr_t next = (PAGE(addr) + 1) << PAGE_BITS;
+    uint64_t gen;
+    do {
+        gen = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE);
+        *ptr1 = type == MEM_WRITE ? __tlb_write_ptr(tlb, addr) : __tlb_read_ptr(tlb, addr);
+        if (*ptr1 == NULL)
+            return false;
+        *ptr2 = type == MEM_WRITE ? __tlb_write_ptr(tlb, next) : __tlb_read_ptr(tlb, next);
+        if (*ptr2 == NULL)
+            return false;
+    } while (__atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE) != gen);
+    return true;
+}
+
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
-    char *ptr1 = __tlb_read_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-    char *ptr2 = __tlb_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
+    char *ptr1, *ptr2;
+    if (!tlb_cross_page_ptrs(tlb, addr, MEM_READ, &ptr1, &ptr2))
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     assert(part1 < size);
@@ -65,11 +82,8 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned s
 }
 
 bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
-    char *ptr1 = __tlb_write_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-    char *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
+    char *ptr1, *ptr2;
+    if (!tlb_cross_page_ptrs(tlb, addr, MEM_WRITE, &ptr1, &ptr2))
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     assert(part1 < size);
@@ -79,18 +93,17 @@ bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, uns
 }
 
 bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
-    char *ptr1 = __tlb_write_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     if (part1 >= size) {
-        memset(ptr1, 0, size);
+        char *ptr = __tlb_write_ptr(tlb, addr);
+        if (ptr == NULL)
+            return false;
+        memset(ptr, 0, size);
         return true;
     }
 
-    char *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
+    char *ptr1, *ptr2;
+    if (!tlb_cross_page_ptrs(tlb, addr, MEM_WRITE, &ptr1, &ptr2))
         return false;
     memset(ptr1, 0, part1);
     memset(ptr2, 0, size - part1);

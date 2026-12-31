@@ -1889,7 +1889,8 @@ struct ExecutionEngineView: View {
             ? "The code region is verified. Guest code is translated as soon as Linux runs." : "LinuxRunner runs translated ARM64 code; code it cannot translate stays on the interpreter."
         case .available: return "A debugger is attached. Tap Activate JIT to verify and start it."
         case .activating: return builtIn.busy != nil ? "Enabling JIT inside LinuxRunner…" : "Waiting for StikDebug. Return to LinuxRunner when it says JIT was enabled."
-        case .setupRequired: return builtInReady ? "Ready to enable. Connect LocalDevVPN, then tap Enable JIT." : "JIT needs a one-time setup: a pairing file and LocalDevVPN. The interpreter keeps working meanwhile."
+        case .setupRequired: return builtInReady ? (BuiltInTunnel.isEmbedded ? "Ready to enable. Tap Enable JIT." : "Ready to enable. Connect LocalDevVPN, then tap Enable JIT.")
+            : (BuiltInTunnel.isEmbedded ? "JIT needs a one-time setup: a pairing file. The interpreter keeps working meanwhile." : "JIT needs a one-time setup: a pairing file and LocalDevVPN. The interpreter keeps working meanwhile.")
         case .unavailable: return "JIT could not be enabled. The interpreter is running."
         case .failed: return "A previous activation ended LinuxRunner, so automatic attempts are paused."
         case .off: return "The interpreter is selected. Choose Automatic below to use the JIT when iOS allows it."
@@ -1935,7 +1936,9 @@ struct ExecutionEngineView: View {
             if let reason = BuiltInJIT.unavailableReason {
                 Text(reason).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Enables JIT inside LinuxRunner, without opening another app. It needs this iPhone's pairing file once and LocalDevVPN connected while it enables JIT.")
+                Text(BuiltInTunnel.isEmbedded
+                     ? "Enables JIT inside LinuxRunner, without another app. It needs this iPhone's pairing file once, and Wi-Fi while it enables JIT."
+                     : "Enables JIT inside LinuxRunner, without opening another app. It needs this iPhone's pairing file once and LocalDevVPN connected while it enables JIT.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 step(1, "Pair with this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")", done: builtIn.hasPairingFile, detail: builtIn.hasPairingFile
                      ? "Paired. The pairing stays on this device."
@@ -1943,9 +1946,13 @@ struct ExecutionEngineView: View {
                         ? "Pair right here: no computer needed."
                         : "Pairing on the device needs iOS 27. Make a pairing file once on a computer (jitterbugpair or iloader, or export it from SideStore) and import it.")
                 pairingPanel
-                step(2, "LocalDevVPN", done: nil, detail: vpnInstalled ? "Installed. Connect it (on Wi-Fi) before enabling JIT." : "Install LocalDevVPN from the App Store and connect it. iOS's developer services are reached through it; nothing leaves the iPhone.")
-                if vpnInstalled, let url = URL(string: "localdevvpn://enable") {
-                    Button { UIApplication.shared.open(url) } label: { Label("Open LocalDevVPN", systemImage: "network.badge.shield.half.filled").frame(maxWidth: .infinity, minHeight: 36) }.buttonStyle(.bordered)
+                if BuiltInTunnel.isEmbedded {
+                    step(2, "Built-in tunnel", done: nil, detail: "LinuxRunner connects its own loopback VPN while it enables JIT and disconnects it afterwards. Allow the VPN configuration when iOS asks, and use Wi-Fi. Another VPN is disconnected meanwhile. Nothing leaves the iPhone.")
+                } else {
+                    step(2, "LocalDevVPN", done: nil, detail: vpnInstalled ? "Installed. Connect it (on Wi-Fi) before enabling JIT." : "Install LocalDevVPN from the App Store and connect it. iOS's developer services are reached through it; nothing leaves the iPhone.")
+                    if vpnInstalled, let url = URL(string: "localdevvpn://enable") {
+                        Button { UIApplication.shared.open(url) } label: { Label("Open LocalDevVPN", systemImage: "network.badge.shield.half.filled").frame(maxWidth: .infinity, minHeight: 36) }.buttonStyle(.bordered)
+                    }
                 }
                 step(3, "Developer Mode", done: nil, detail: "Settings › Privacy & Security › Developer Mode, if iOS shows it.")
                 step(4, "Check and enable", done: presentation.state == .active, detail: "Check Setup mounts Apple's Developer Disk Image the first time (a download of about 20 MB). Enable JIT then attaches and LinuxRunner verifies JIT itself.")
@@ -1963,7 +1970,7 @@ struct ExecutionEngineView: View {
                 Toggle(isOn: Binding(get: { builtIn.automatic }, set: { builtIn.automatic = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Enable at Launch").font(.subheadline.weight(.medium))
-                        Text("When LocalDevVPN is connected, JIT is enabled each time LinuxRunner opens.").font(.caption).foregroundStyle(.secondary)
+                        Text(BuiltInTunnel.isEmbedded ? "JIT is enabled each time LinuxRunner opens on Wi-Fi." : "When LocalDevVPN is connected, JIT is enabled each time LinuxRunner opens.").font(.caption).foregroundStyle(.secondary)
                     }
                 }.tint(.orange).disabled(!builtIn.hasPairingFile)
             }

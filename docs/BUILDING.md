@@ -80,6 +80,16 @@ the GPU compatibility contract.
 
 This preparation re-audited the retained archive; it did not perform a clean rebuild of all graphics dependencies. Clean-checkout qualification of the additional dependency/source bundle remains a release review item. The app's linker must keep dynamically resolved EGL exports: the verified IPA retains 44 EGL exports, including `eglGetProcAddress` and `eglGetCurrentDisplay`.
 
+## Built-in JIT Loopback Tunnel
+
+The built-in JIT reaches iOS's developer services through a loopback VPN, normally the separate LocalDevVPN app. `LINUXRUNNER_TUNNEL=YES` embeds an equivalent packet tunnel extension, which LinuxRunner connects only while it checks or enables JIT:
+
+```sh
+LINUXRUNNER_JIT=YES LINUXRUNNER_TUNNEL=YES scripts/build-ipa.sh --unsigned
+```
+
+It is off by default. When you sign the IPA, both the app and `LinuxRunnerTunnel.appex` (`<bundle id>.Tunnel`) need the `com.apple.developer.networking.networkextension` entitlement with `packet-tunnel-provider`, which requires a paid Apple Developer team. If the tunnel cannot start, LinuxRunner tries an external loopback VPN as before.
+
 ## Packaging and Signing
 
 Default output is `build/releases/LinuxRunner.ipa` with the retained archive, symbols, checksum and verification reports. `RELEASE_DIR` and `ARTIFACT_NAME` choose other destinations/names; use the same artifact name when verifying. For the retained release filename use `ARTIFACT_NAME=LinuxRunner-1.1.0-build900`.

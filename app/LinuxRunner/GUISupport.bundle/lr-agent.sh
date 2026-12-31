@@ -7,7 +7,8 @@
 projects="$HOME/Projects"
 mkdir -p "$projects" 2>/dev/null && cd "$projects" || cd "$HOME" || exit 1
 export TERM="${TERM:-xterm-256color}" COLORTERM="${COLORTERM:-truecolor}"
-if [ -n "${1:-}" ]; then exec "$@"; fi
+[ ! -r /etc/profile.d/linuxrunner-claude.sh ] || . /etc/profile.d/linuxrunner-claude.sh
+if [ -n "${1:-}" ]; then "$@"; exit; fi   # not exec: claude may be the wrapper function
 have() { command -v "$1" >/dev/null 2>&1; }
 printf '\n\033[1;35m  LinuxRunner Agent Mode\033[0m\n'
 printf '\033[2m  Projects folder: %s\033[0m\n\n' "$PWD"

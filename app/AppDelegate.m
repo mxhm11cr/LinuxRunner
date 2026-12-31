@@ -477,7 +477,7 @@ static void configureGuestHostAlias(void) {
 #ifdef LINUXRUNNER
     // Reachability fires even in native-only mode. Never borrow a missing init.
     lock(&pids_lock); BOOL hasInit = pid_get_task(1) != NULL; unlock(&pids_lock);
-    if (!hasInit) return;
+    if (!hasInit || LRRuntimeBridge.runtimeStopping || LRRuntimeBridge.runtimeHalted) return;
 #endif
     struct __res_state res;
     BOOL resolverInitialized = EXIT_SUCCESS == res_ninit(&res);

@@ -272,6 +272,9 @@
 #endif
     NSLog(@"starting terminal session with command: %@", [command componentsJoinedByString:@" "]);
 
+#ifdef LINUXRUNNER
+    if (LRRuntimeBridge.runtimeStopping || LRRuntimeBridge.runtimeHalted) return _ESRCH;
+#endif
 #if !ISH_LINUX
     int err = become_new_init_child();
     if (err < 0)
@@ -373,6 +376,13 @@ session_failed:
 }
 
 #if !ISH_LINUX
+- (BOOL)sessionRunning { return self.sessionPid > 0; }
+- (void)endSession {
+    if (self.sessionPid <= 0) return;
+    self.sessionPid = 0; // its exit is expected; processExited: ignores it
+    [self.sessionTerminal destroy];
+}
+
 - (void)processExited:(NSNotification *)notif {
     int pid = [notif.userInfo[@"pid"] intValue];
     if (pid != self.sessionPid)
@@ -399,6 +409,9 @@ session_failed:
     [self.sessionTerminal destroy];
     self.sessionTerminal = nil;
     current = NULL; // it's been freed
+#ifdef LINUXRUNNER
+    if (LRRuntimeBridge.runtimeStopping || LRRuntimeBridge.runtimeHalted) { self.sessionPid = 0; return; }
+#endif
     [self startNewSession];
 }
 #endif

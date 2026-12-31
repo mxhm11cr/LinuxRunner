@@ -163,6 +163,8 @@ void LRSetDatalessMaterialization(void);
 + (nullable NSString *)safeModeReason;
 + (nullable NSDictionary *)lastHalt;
 + (BOOL)runtimeHalted;
++ (void)stopRuntime;           // the user's Stop Linux; LinuxRunnerRuntimeHalted follows
++ (BOOL)runtimeStopping;       // from stopRuntime on, also after the halt
 + (void)clearSafeMode;
 + (void)markBootStarted;
 + (void)runtimeHaltedWithStatus:(int)status;

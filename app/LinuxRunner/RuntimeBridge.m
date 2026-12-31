@@ -354,6 +354,7 @@ static const double LRStartupWindow=120;
 static NSString *LRSafeModeThisLaunch;
 static CFAbsoluteTime LRBootStartedAt;
 static _Atomic bool LRRuntimeHaltedFlag;
+static _Atomic bool LRRuntimeStoppingFlag;   // the user stopped Linux; nothing new may start
 static int LRHaltStatus;
 static NSString *LRBootRoot;
 static void LRCountBootFailure(NSString *root,NSString *reason,int threshold){
@@ -378,6 +379,49 @@ static void LRCountBootFailure(NSString *root,NSString *reason,int threshold){
 + (nullable NSString *)safeModeReason { return LRSafeModeThisLaunch; }
 + (nullable NSDictionary *)lastHalt { return [NSUserDefaults.standardUserDefaults dictionaryForKey:LRLastHaltKey]; }
 + (BOOL)runtimeHalted { return LRRuntimeHaltedFlag; }
++ (BOOL)runtimeStopping { return LRRuntimeStoppingFlag; }
+// Signals every guest process up to `last` except init; returns how many are
+// left and, in `newest`, the highest number seen. Caller holds pids_lock.
+static int LRSignalGuestProcesses(int sig,dword_t last,dword_t *newest){
+    int found=0;
+    for(dword_t pid=2;pid<=last;pid++){
+        struct task *task=pid_get_task(pid);
+        if(!task||task->group->leader!=task)continue;
+        found++;if(newest)*newest=pid;
+        if(sig)send_signal(task,sig,SIGINFO_NIL);
+    }
+    return found;
+}
+static BOOL LRWaitForGuestProcesses(double seconds,int sig,dword_t last){
+    for(CFAbsoluteTime end=CFAbsoluteTimeGetCurrent()+seconds;CFAbsoluteTimeGetCurrent()<end;usleep(100000)){
+        lock(&pids_lock);int left=LRSignalGuestProcesses(sig,last,NULL);unlock(&pids_lock);
+        if(!left)return YES;
+    }
+    return NO;
+}
+// Like a Linux shutdown: SIGTERM, a moment to finish, SIGKILL, and init last.
+// With nothing left running, the kernel's halt then unmounts the file systems.
++ (void)stopRuntime {
+    NSAssert(NSThread.isMainThread,@"Stopping is serialized with starting sessions");
+    if(!self.isRunning)return;
+    [self stopDesktopSession];
+    LRRuntimeStoppingFlag=true;
+    [self logCategory:@"RECOVERY" event:@"the user stopped Linux"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        // Only wait for the processes of this moment: init may be a loop that
+        // starts another `sleep` whenever the last one ends.
+        dword_t last=1;
+        lock(&pids_lock);int count=LRSignalGuestProcesses(SIGTERM_,MAX_PID-1,&last);unlock(&pids_lock);
+        BOOL finished=LRWaitForGuestProcesses(3,0,last);
+        BOOL killed=finished||LRWaitForGuestProcesses(3,SIGKILL_,last);
+        [LRRuntimeBridge logCategory:@"RECOVERY" event:[NSString stringWithFormat:@"stopping %d processes: %@",count,finished?@"all finished":killed?@"some were killed":@"some did not end"]];
+        lock(&pids_lock);
+        LRSignalGuestProcesses(SIGKILL_,MAX_PID-1,NULL);
+        struct task *init=pid_get_task(1);
+        if(init)send_signal(init,SIGKILL_,SIGINFO_NIL);
+        unlock(&pids_lock);
+    });
+}
 + (void)clearSafeMode {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     [d removeObjectForKey:LRSafeModeReasonKey];[d removeObjectForKey:LRBootFailuresKey];[d synchronize];
@@ -400,9 +444,14 @@ static NSString *LRActiveEnvironmentName(void){
         [LRRuntimeBridge logCategory:@"RECOVERY" event:@"startup window passed; boot considered healthy"];
     });
 }
-// From the kernel's halt hook (guest init exited; any thread).
+// From the kernel's halt hook (guest init exited; any thread). The hook runs
+// with pids_lock held, and saving defaults can wait for the main thread, which
+// may be waiting for pids_lock: only set the flag here.
 + (void)runtimeHaltedWithStatus:(int)status {
     LRRuntimeHaltedFlag=true;LRHaltStatus=status;
+    dispatch_async(dispatch_get_main_queue(),^{[self recordHaltWithStatus:status];});
+}
++ (void)recordHaltWithStatus:(int)status {
     double elapsed=LRBootStartedAt>0?CFAbsoluteTimeGetCurrent()-LRBootStartedAt:-1;
     NSString *root=LRBootRoot?:self.activeRootName?:@"default",*name=LRActiveEnvironmentName()?:root;
     int code=(status>>8)&255,signal=status&0x7f;
@@ -410,11 +459,11 @@ static NSString *LRActiveEnvironmentName(void){
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     [d setObject:@{@"root":root,@"name":name,@"status":@(status),@"elapsed":@(elapsed),@"date":[NSDate date]} forKey:LRLastHaltKey];
     [d removeObjectForKey:LRBootPendingKey];
-    if(elapsed>=0&&elapsed<LRStartupWindow)
+    if(!LRRuntimeStoppingFlag&&elapsed>=0&&elapsed<LRStartupWindow)
         LRCountBootFailure(root,[NSString stringWithFormat:@"%@ stopped during startup: its init %@ after %.0f s.",name,how,elapsed],1);
     [d synchronize];
     [self logCategory:@"RECOVERY" event:[NSString stringWithFormat:@"guest init %@ after %.1f s; Linux halted, LinuxRunner stays open",how,elapsed]];
-    dispatch_async(dispatch_get_main_queue(),^{[NSNotificationCenter.defaultCenter postNotificationName:@"LinuxRunnerRuntimeHalted" object:nil userInfo:@{@"status":@(status)}];});
+    [NSNotificationCenter.defaultCenter postNotificationName:@"LinuxRunnerRuntimeHalted" object:nil userInfo:@{@"status":@(status)}];
 }
 + (BOOL)autoStart {
     if (LRSafeModeThisLaunch) return NO;   // safe mode: the user starts Linux from the home screen
@@ -700,7 +749,7 @@ static NSString *LRThermalState(void) {
             URLByAppendingPathComponent:name isDirectory:YES];
 }
 + (BOOL)isRunning {
-    if (!bootAttempted || bootResult < 0) return NO;
+    if (!bootAttempted || bootResult < 0 || LRRuntimeStoppingFlag || LRRuntimeHaltedFlag) return NO;
     lock(&pids_lock);
     BOOL running = pid_get_task(1) != NULL;
     unlock(&pids_lock);

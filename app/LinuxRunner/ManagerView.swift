@@ -391,8 +391,11 @@ struct ManagerView: View {
     @State private var selectedTab = 0
     @State private var desktopSummary: [String: Any] = [:]
     @State private var confirmStopDesktop = false
+    @State private var confirmStopLinux = false
+    @State private var stoppingLinux = false
     @State private var startingRuntime = false
     @State private var showTaskManager = false
+    @State private var showModes = false
     /// Startup recovery: why Linux was not started (safe mode) or why it stopped.
     @State private var recoveryReason: String? = LRRuntimeBridge.safeModeReason()
     @State private var autoStartRuntime = LRRuntimeBridge.autoStart()
@@ -477,12 +480,19 @@ struct ManagerView: View {
             Button("Cancel", role: .cancel) { }
             Button("Stop", role: .destructive) { LRRuntimeBridge.stopDesktopSession(); desktopSummary = LRRuntimeBridge.desktopSessionSummary() }
         } message: { Text("Save documents first. This closes applications owned by the desktop; persistent files and the terminal environment remain.") }
+        .alert("Stop Linux?", isPresented: $confirmStopLinux) {
+            Button("Cancel", role: .cancel) { }
+            Button("Stop Linux", role: .destructive) { stoppingLinux = true; LRRuntimeBridge.stopRuntime() }
+        } message: { Text("This closes everything that runs in Linux: terminals, coding agents, servers and the desktop. Your files are kept. To start Linux again, close and reopen LinuxRunner.") }
         .fullScreenCover(item: $graphical, onDismiss: { desktopSummary = LRRuntimeBridge.desktopSessionSummary() }) { request in NativeController(controller: presentedController(request)) }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LinuxRunnerRuntimeHalted"))) { _ in
+            stoppingLinux = false
+            BackgroundRunner.shared.runtimeHalted()
             let halt = LRRuntimeBridge.lastHalt() ?? [:]
             let status = (halt["status"] as? Int) ?? 0
             let how = status & 0x7f != 0 ? "was ended by signal \(status & 0x7f)" : "exited with status \((status >> 8) & 255)"
             recoveryReason = "\(halt["name"] as? String ?? "Linux") stopped: its init \(how). LinuxRunner stays open; close and reopen it to start Linux again."
+            if LRRuntimeBridge.runtimeStopping() { recoveryReason = "You stopped \(halt["name"] as? String ?? "Linux")." }
             manager.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LinuxRunnerLaunchGraphicalApplication"))) { note in
@@ -572,7 +582,7 @@ struct ManagerView: View {
     /// Desktop state as the session reports it: Ready only after the window
     /// manager, panel and desktop surface checks pass and a frame was painted.
     private var desktopPhase: HomeStatus.Phase {
-        guard LRRuntimeBridge.isRunning() else { return startingRuntime ? .starting : .off }
+        guard LRRuntimeBridge.isRunning() else { return stoppingLinux ? .stopping : startingRuntime ? .starting : .off }
         let state = desktopSummary["state"] as? String ?? "Stopped"
         if state.hasPrefix("Ready") { return state.contains("degraded") ? .degraded : .ready }
         return desktopAlive ? .starting : .stopped
@@ -586,12 +596,13 @@ struct ManagerView: View {
                         Text(activeEnvironment?.name ?? "No Linux selected").font(.subheadline).foregroundColor(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    HomeStatus(phase: desktopPhase, open: LRRuntimeBridge.isRunning() ? openDesktop : nil, stop: desktopAlive ? { confirmStopDesktop = true } : nil)
+                    HomeStatus(phase: desktopPhase, open: LRRuntimeBridge.isRunning() ? openDesktop : nil, stop: desktopAlive ? { confirmStopDesktop = true } : nil,
+                               stopLinux: LRRuntimeBridge.isRunning() ? { confirmStopLinux = true } : nil)
                 }
                 DesktopPreviewCard(phase: desktopPhase, stateText: desktopSummary["state"] as? String ?? "", open: LRRuntimeBridge.isRunning() ? openDesktop : startRuntime)
                 primaryAction
                 if let reason = recoveryReason {
-                    RecoveryCard(reason: reason, halted: LRRuntimeBridge.runtimeHalted(), canStart: LRRuntimeBridge.canStartRuntime(),
+                    RecoveryCard(reason: reason, halted: LRRuntimeBridge.runtimeHalted(), requested: LRRuntimeBridge.runtimeStopping(), canStart: LRRuntimeBridge.canStartRuntime(),
                                  environments: manager.environments.map { ($0.name, $0.rootfsName) }, next: LRRuntimeBridge.nextRootName(),
                                  start: { LRRuntimeBridge.clearSafeMode(); recoveryReason = nil; startRuntime() },
                                  choose: { root in LRRuntimeBridge.setNextRootName(root); manager.refresh() },
@@ -615,6 +626,11 @@ struct ManagerView: View {
                     homeTile("Task Manager", "chart.line.uptrend.xyaxis", [.yellow, .orange], large: true, enabled: LRRuntimeBridge.isRunning()) { showTaskManager = true }
                 }
                 .fullScreenCover(isPresented: $showTaskManager) { TaskManagerView() }
+                .sheet(isPresented: $showModes) {
+                    NavigationView {
+                        ModesView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showModes = false } } }
+                    }.navigationViewStyle(.stack)
+                }
                 // A plain row, not a LazyVGrid: navigation links inside lazily
                 // recycled grid cells stop responding after repeated push/pop
                 // (the whole row "froze" going GPU -> back -> Devices).
@@ -637,26 +653,24 @@ struct ManagerView: View {
         .refreshable { manager.refresh(); desktopSummary = LRRuntimeBridge.desktopSessionSummary() }
     }
     @ViewBuilder private var primaryAction: some View {
-        let running = LRRuntimeBridge.isRunning()
-        Button(action: running ? openDesktop : startRuntime) {
+        if LRRuntimeBridge.isRunning() {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.18)).frame(width: 44, height: 44)
-                    if startingRuntime { ProgressView().tint(.white) } else { Image(systemName: running ? "desktopcomputer" : "power").font(.title3.weight(.semibold)) }
+                HomeActionButton(title: desktopAlive ? "Resume Desktop" : "Open Desktop", symbol: "desktopcomputer",
+                                 background: HomeActionButton.desktopBackground, compact: true, action: openDesktop)
+                    .accessibilityIdentifier("Open Desktop")
+                AgentLauncher(install: { showModes = true }) { title, open in
+                    HomeActionButton(title: title, symbol: "sparkles", background: ModesView.agentBackground, compact: true, action: open)
+                        .accessibilityIdentifier("Open Agent Terminal")
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(running ? (desktopAlive ? "Resume Desktop" : "Open Desktop") : startingRuntime ? "Starting Linux…" : "Start Linux").font(.headline)
-                    Text(running ? (desktopPhase == .starting ? "Starting the desktop" : desktopAlive ? "Continue your Linux session" : "Start a graphical session") : "Boot the Linux runtime").font(.caption).opacity(0.85)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.headline).opacity(0.7)
-            }
-            .foregroundColor(.white).padding(16)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(LinearGradient(colors: [Color(red: 0.16, green: 0.42, blue: 0.85), Color(red: 0.36, green: 0.24, blue: 0.80)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+            }.fixedSize(horizontal: false, vertical: true)   // equal heights when a title wraps
+        } else {
+            HomeActionButton(title: stoppingLinux ? "Stopping Linux…" : startingRuntime ? "Starting Linux…" : "Start Linux",
+                             subtitle: stoppingLinux || LRRuntimeBridge.canStartRuntime() || startingRuntime ? (stoppingLinux ? "Closing its programs" : "Boot the Linux runtime") : "Close and reopen LinuxRunner first", symbol: "power",
+                             background: HomeActionButton.desktopBackground, busy: startingRuntime || stoppingLinux, action: startRuntime)
+                .disabled(startingRuntime || !LRRuntimeBridge.canStartRuntime())
+                .opacity(startingRuntime || stoppingLinux || LRRuntimeBridge.canStartRuntime() ? 1 : 0.5)
+                .accessibilityIdentifier("Start Linux Runtime")
         }
-        .buttonStyle(HomeTileStyle())
-        .disabled(running ? false : (startingRuntime || !LRRuntimeBridge.canStartRuntime()))
-        .accessibilityIdentifier(running ? "Open Desktop" : "Start Linux Runtime")
     }
     /// Green only when applications really use Metal: the last session routed
     /// them to the Metal bridge, or GPU mode on a distribution whose Mesa
@@ -4152,6 +4166,7 @@ private struct ProcessDetailView: View {
 private struct RecoveryCard: View {
     let reason: String
     let halted: Bool
+    let requested: Bool   // the user chose Stop Linux: not a failure
     let canStart: Bool
     let environments: [(String, String)]
     let next: String?
@@ -4162,10 +4177,10 @@ private struct RecoveryCard: View {
     let dismiss: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(halted ? "Linux stopped" : "Safe Mode", systemImage: halted ? "exclamationmark.octagon.fill" : "lifepreserver.fill")
-                .font(.headline).foregroundColor(halted ? .red : .orange)
+            Label(requested ? "Linux is off" : halted ? "Linux stopped" : "Safe Mode", systemImage: requested ? "power" : halted ? "exclamationmark.octagon.fill" : "lifepreserver.fill")
+                .font(.headline).foregroundColor(requested ? .primary : halted ? .red : .orange)
             Text(reason).font(.subheadline)
-            Text(halted
+            Text(requested ? "Your files are kept. To start Linux again, close LinuxRunner in the app switcher and open it again." : halted
                  ? "LinuxRunner stays open and your files are kept. Close and reopen LinuxRunner to start Linux again. If Linux stopped while starting, the next launch opens in Safe Mode so you can choose another environment first."
                  : "Linux was not started automatically so you can choose what to do. Your files are kept.")
                 .font(.footnote).foregroundColor(.secondary)
@@ -4178,20 +4193,20 @@ private struct RecoveryCard: View {
                     Label("Start with: " + (environments.first { $0.1 == next }?.0 ?? "current"), systemImage: "arrow.triangle.swap").font(.subheadline)
                 }
             }
-            if let manage = manage {
+            if let manage = manage, !requested {
                 NavigationLink(destination: manage) { Label("Repair or Reset This Environment", systemImage: "wrench.and.screwdriver").font(.subheadline) }
             }
-            HStack(spacing: 10) {
+            if !requested { HStack(spacing: 10) {
                 if canStart && !halted {
                     Button(action: start) { Label("Start Linux", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
                 }
                 Button(action: showDiagnostics) { Label("Diagnostics", systemImage: "stethoscope") }.buttonStyle(.bordered)
                 Spacer()
                 if !halted { Button("Dismiss", action: dismiss).font(.footnote) }
-            }
+            } }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill((halted ? Color.red : Color.orange).opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill((requested ? Color.gray : halted ? Color.red : Color.orange).opacity(0.12)))
         .accessibilityIdentifier("RecoveryCard")
     }
 }

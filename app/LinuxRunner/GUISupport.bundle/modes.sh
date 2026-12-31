@@ -7,7 +7,9 @@
 #                                Pocket Cloud (~/Pocket Cloud over WebDAV on
 #                                :8081), run as that Linux user
 #   modes.sh stop <mode>         stop it
-#   modes.sh agent <user>        open the Agent Mode launcher as <user>
+#   modes.sh agent <user> [claude|codex|opencode [continue]]
+#                                start that agent as <user>, or without one the
+#                                launcher's menu; continue: Claude's last chat
 #   modes.sh start jellyfin|audiobookshelf|filebrowser|syncthing <user> [folder]
 #                                self-hosted services, run as that user; folder
 #                                is relative to the user's home
@@ -574,8 +576,19 @@ case "${1:-status}" in
         user=${2:-root}
         case "$user" in *[!a-z0-9_-]*|'') exit 2;; esac
         have lr-agent || { echo 'Agent Mode is not installed. Install it in Settings > Modes.'; exit 1; }
-        if [ "$user" = root ]; then exec lr-agent; fi
-        exec su -l "$user" -c lr-agent;;
+        case "${3:-}:${4:-}" in
+            :) agent=;;
+            claude:|codex:|opencode:) agent=" $3";;
+            claude:continue) agent=" claude --continue";;
+            *) exit 2;;
+        esac
+        if [ "$user" = root ]; then exec lr-agent$agent; fi
+        # util-linux: su -c starts a new session without a controlling terminal, so
+        # the agent is never told that the screen was resized (keyboard, rotation)
+        # and draws over its own lines.
+        run=-c
+        su --help 2>&1 | grep -q -- --session-command && run=--session-command
+        exec su -l "$user" "$run" "lr-agent$agent";;
     *) exit 2;;
 esac
 write_status > /dev/null

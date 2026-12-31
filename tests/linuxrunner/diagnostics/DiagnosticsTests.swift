@@ -69,6 +69,16 @@ import Foundation
     precondition(unrelatedThreadExit.probableCause.hasPrefix("Unknown:"))
     let runtimeExit=GuestCrashReport(metadata:["signal":"0", "exit_code":"191"],context:["PROCESS_EVENT kind=termination_request name=exit status_linux=191 origin=runtime_call pc=0"])
     precondition(runtimeExit.probableCause.hasPrefix("High confidence:"))
+    let gitLine="FAULT_STDERR tid=157 tgid=157 fatal: not a git repository (or any of the parent directories): .git"
+    func gitExit(_ application: String, _ signal: String, _ code: String, _ context: [String]) -> String {
+        GuestCrashReport(metadata:["application":application, "signal":signal, "exit_code":code],context:context).probableCause
+    }
+    precondition(gitExit("git", "0", "128", [gitLine]).hasPrefix("Unknown:"))
+    precondition(gitExit("git-remote-http", "0", "128", [gitLine]).hasPrefix("Unknown:"))
+    precondition(gitExit("git", "6", "128", [gitLine]).hasPrefix("Medium confidence:"))
+    precondition(gitExit("git", "0", "1", [gitLine]).hasPrefix("Medium confidence:"))
+    precondition(gitExit("firefox", "0", "128", [gitLine]).hasPrefix("Medium confidence:"))
+    precondition(gitExit("git", "0", "128", [gitLine, "FAULT_STDERR tid=157 tgid=157 Fatal glibc error: malloc assertion failure"]).hasPrefix("Medium confidence:"))
     print("PASS: fatal output filtering, probable-cause confidence and no RET/EINTR causal inference")
     print("PASS: crash retention/reload, permissions, exit classification, suspected errno, payload and symlink rejection")
     print("PASS: bounded rotation, newest-record retention, credential/URL/payload redaction, symlink-safe storage accounting")

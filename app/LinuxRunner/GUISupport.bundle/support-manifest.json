@@ -3,6 +3,11 @@
   "version": "1",
   "resources": [
     {
+      "name": "agent-hooks.json",
+      "sha256": "da3289fa8b0beb0e4b676ef073fb3837b29127e8d1e11ceeded6663c1a2e7c31",
+      "mode": "0644"
+    },
+    {
       "name": "apt-unattended.conf",
       "sha256": "6d801927886d6041a0e987db4cc033724f0ee9377e21a700e03bd3c88cbf9134",
       "mode": "0644"
@@ -514,7 +519,7 @@
     },
     {
       "name": "modes.sh",
-      "sha256": "e88fa1bafe150590a2b4b05cf63dc2215be0056400903d750870b5390853e44b",
+      "sha256": "c48e84d341e45095af9e889a183c1c76f415e27f81cd9947f1f0fe82b95620ba",
       "mode": "0755"
     },
     {

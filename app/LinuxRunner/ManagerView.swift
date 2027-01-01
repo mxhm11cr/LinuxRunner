@@ -393,6 +393,7 @@ struct ManagerView: View {
     @State private var confirmStopDesktop = false
     @State private var startingRuntime = false
     @State private var showTaskManager = false
+    @State private var showModes = false
     /// Startup recovery: why Linux was not started (safe mode) or why it stopped.
     @State private var recoveryReason: String? = LRRuntimeBridge.safeModeReason()
     @State private var autoStartRuntime = LRRuntimeBridge.autoStart()
@@ -615,6 +616,11 @@ struct ManagerView: View {
                     homeTile("Task Manager", "chart.line.uptrend.xyaxis", [.yellow, .orange], large: true, enabled: LRRuntimeBridge.isRunning()) { showTaskManager = true }
                 }
                 .fullScreenCover(isPresented: $showTaskManager) { TaskManagerView() }
+                .sheet(isPresented: $showModes) {
+                    NavigationView {
+                        ModesView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showModes = false } } }
+                    }.navigationViewStyle(.stack)
+                }
                 // A plain row, not a LazyVGrid: navigation links inside lazily
                 // recycled grid cells stop responding after repeated push/pop
                 // (the whole row "froze" going GPU -> back -> Devices).
@@ -637,26 +643,22 @@ struct ManagerView: View {
         .refreshable { manager.refresh(); desktopSummary = LRRuntimeBridge.desktopSessionSummary() }
     }
     @ViewBuilder private var primaryAction: some View {
-        let running = LRRuntimeBridge.isRunning()
-        Button(action: running ? openDesktop : startRuntime) {
+        if LRRuntimeBridge.isRunning() {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.18)).frame(width: 44, height: 44)
-                    if startingRuntime { ProgressView().tint(.white) } else { Image(systemName: running ? "desktopcomputer" : "power").font(.title3.weight(.semibold)) }
+                HomeActionButton(title: desktopAlive ? "Resume Desktop" : "Open Desktop", symbol: "desktopcomputer",
+                                 background: HomeActionButton.desktopBackground, compact: true, action: openDesktop)
+                    .accessibilityIdentifier("Open Desktop")
+                AgentLauncher(install: { showModes = true }) { title, open in
+                    HomeActionButton(title: title, symbol: "sparkles", background: ModesView.agentBackground, compact: true, action: open)
+                        .accessibilityIdentifier("Open Agent Terminal")
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(running ? (desktopAlive ? "Resume Desktop" : "Open Desktop") : startingRuntime ? "Starting Linux…" : "Start Linux").font(.headline)
-                    Text(running ? (desktopPhase == .starting ? "Starting the desktop" : desktopAlive ? "Continue your Linux session" : "Start a graphical session") : "Boot the Linux runtime").font(.caption).opacity(0.85)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.headline).opacity(0.7)
-            }
-            .foregroundColor(.white).padding(16)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(LinearGradient(colors: [Color(red: 0.16, green: 0.42, blue: 0.85), Color(red: 0.36, green: 0.24, blue: 0.80)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+            }.fixedSize(horizontal: false, vertical: true)   // equal heights when a title wraps
+        } else {
+            HomeActionButton(title: startingRuntime ? "Starting Linux…" : "Start Linux", subtitle: "Boot the Linux runtime", symbol: "power",
+                             background: HomeActionButton.desktopBackground, busy: startingRuntime, action: startRuntime)
+                .disabled(startingRuntime || !LRRuntimeBridge.canStartRuntime())
+                .accessibilityIdentifier("Start Linux Runtime")
         }
-        .buttonStyle(HomeTileStyle())
-        .disabled(running ? false : (startingRuntime || !LRRuntimeBridge.canStartRuntime()))
-        .accessibilityIdentifier(running ? "Open Desktop" : "Start Linux Runtime")
     }
     /// Green only when applications really use Metal: the last session routed
     /// them to the Metal bridge, or GPU mode on a distribution whose Mesa

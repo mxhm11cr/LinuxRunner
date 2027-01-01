@@ -87,6 +87,9 @@ if [[ $mode == unsigned ]]; then
     # no signature at all.
     # JIT-capable builds carry the built-in JIT helper (StikJIT) as an app extension.
     if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then scripts/build-jit-helper.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"; fi
+    # LINUXRUNNER_ACTIVITY=YES: the coding agent's status in the Dynamic Island. Off
+    # by default: one more extension to sign.
+    if [[ ${LINUXRUNNER_ACTIVITY:-NO} == YES ]]; then scripts/build-agent-activity.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"; fi
     if [[ -n ${LINUXRUNNER_VENUS_DEPS:-} ]]; then
         mkdir -p "$app/Frameworks"
         ditto "$LINUXRUNNER_VENUS_DEPS/KosmicKrisp.framework" "$app/Frameworks/KosmicKrisp.framework"

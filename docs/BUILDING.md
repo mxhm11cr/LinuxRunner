@@ -108,3 +108,12 @@ Use disposable fixtures for mutating tests. [Architecture](ARCHITECTURE.md) · [
 For the optional local SteamFrame image exporter and prepared ARM64 installer,
 see [SteamOS userspace experiment](STEAMOS.md). The archive is supplied
 separately from the IPA and must match the bundled manifest.
+
+## Coding agent in the Dynamic Island (optional)
+
+`LINUXRUNNER_ACTIVITY=YES scripts/build-ipa.sh --unsigned` embeds `LinuxRunnerActivity.appex`
+(`<bundle id>.Activity`), a Live Activity that shows what the coding agent started from LinuxRunner is
+doing. It needs iOS 16.2 and no special entitlement, but it is one more extension to sign with its own
+provisioning profile. Without it LinuxRunner works as before.
+
+The spinner font is generated: `python3 scripts/generate-agent-spinner-font.py` (needs `fonttools`).

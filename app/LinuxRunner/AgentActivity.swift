@@ -50,6 +50,11 @@ import UIKit
     /// The name of the status file for a new Claude Code session.
     func statusID(for agent: String) -> String? {
         guard agent == "claude", Self.available, let support = try? LRGUIViewController.prepareSupport() else { status = nil; return nil }
+        // A session that ended with the app could not remove its file.
+        let folder = support.appendingPathComponent("iphone-requests")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix("agent-") && name.hasSuffix(".status") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
         let id = UUID().uuidString
         status = support.appendingPathComponent("iphone-requests/agent-\(id).status")
         return id

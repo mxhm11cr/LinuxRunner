@@ -616,7 +616,16 @@ final class AgentSession: ObservableObject {
     @Published var choice = UserDefaults.standard.string(forKey: AgentSession.choiceKey) ?? "" {
         didSet { UserDefaults.standard.set(choice, forKey: Self.choiceKey) }
     }
-    @Published private(set) var running = false
+    @Published private(set) var running = false {
+        // Linux itself stopping does not count as the agent quitting.
+        didSet { if !running, LRRuntimeBridge.isRunning() { unfinished = false } }
+    }
+    private static let unfinishedKey = "LinuxRunnerModes.agentUnfinished"
+    /// Claude Code was started and has not quit. Still set at the next launch
+    /// when the app was closed or crashed: its last chat can be continued.
+    @Published private(set) var unfinished = UserDefaults.standard.bool(forKey: AgentSession.unfinishedKey) {
+        didSet { UserDefaults.standard.set(unfinished, forKey: Self.unfinishedKey) }
+    }
     private(set) var controller: TerminalViewController?
     private var exitObserver: NSObjectProtocol?
 
@@ -636,6 +645,7 @@ final class AgentSession: ObservableObject {
         installed.contains(choice) ? choice : installed.count == 1 ? installed[0] : nil
     }
     func start(_ agent: String, continuing: Bool = false) -> TerminalViewController? {
+        unfinished = agent == "claude"   // the only one that modes.sh can continue
         controller?.endSession()
         let user = LRRuntimeBridge.defaultLinuxUser()
         controller = LRRuntimeBridge.modesCommand(["agent", user.isEmpty ? "root" : user, agent] + (continuing ? ["continue"] : []))
@@ -659,11 +669,13 @@ struct AgentLauncher<Label: View>: View {
     @State private var choices: [String] = []
     @State private var choosing = false
     var body: some View {
-        label(session.running ? "Resume Agent" : "Open Agent Terminal", open)
+        label(session.running ? "Resume Agent" : continues ? "Continue Last Chat" : "Open Agent Terminal", open)
             .contextMenu {
                 if session.running {
                     Button(role: .destructive) { open(new: true) } label: { SwiftUI.Label("End and Start New Session", systemImage: "plus") }
-                } else if session.preferred(AgentSession.installed(LRRuntimeBridge.modesStatus())) == "claude" {
+                } else if continues {
+                    Button { open(new: true) } label: { SwiftUI.Label("Start New Session", systemImage: "plus") }
+                } else if startsClaude {
                     Button { start("claude", continuing: true) } label: { SwiftUI.Label("Continue Last Chat", systemImage: "arrow.uturn.backward") }
                 }
             }
@@ -674,11 +686,14 @@ struct AgentLauncher<Label: View>: View {
             } message: { Text("LinuxRunner starts this one from now on. Change it in Settings › LinuxRunner Modes.") }
             .fullScreenCover(item: $terminal) { item in TerminalScreen(controller: item.controller) }
     }
+    private var startsClaude: Bool { session.preferred(AgentSession.installed(LRRuntimeBridge.modesStatus())) == "claude" }
+    /// The last session was cut off: the button goes on with its chat.
+    private var continues: Bool { session.unfinished && !session.running && startsClaude }
     private func open() { open(new: false) }
     private func open(new: Bool) {
         if !new, session.running, let controller = session.controller { terminal = AgentTerminal(controller: controller); return }
         let installed = AgentSession.installed(LRRuntimeBridge.modesStatus())
-        if let agent = session.preferred(installed) { start(agent) }
+        if let agent = session.preferred(installed) { start(agent, continuing: !new && continues) }
         else if installed.isEmpty { install?() }
         else { choices = installed; choosing = true }
     }

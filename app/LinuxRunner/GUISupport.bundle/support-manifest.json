@@ -489,7 +489,7 @@
     },
     {
       "name": "lr-agent.sh",
-      "sha256": "71cca60c02bc7a3a64b4dd96808b10212c022c83e7971d5223b15df1354c485b",
+      "sha256": "c05546f04dcf7fcf4d36bf1493ff57f8f2a088534566a52283cb7ed0feb266b2",
       "mode": "0755"
     },
     {
@@ -514,7 +514,7 @@
     },
     {
       "name": "modes.sh",
-      "sha256": "af2cdde386bb3621a31727987291f4b76b8286140d012c92979bc92a0da707a1",
+      "sha256": "52e282db1c5e2d2ab1d53bfeae02a3ee1b17cea6d7348a8834b8cc1113b974c3",
       "mode": "0755"
     },
     {

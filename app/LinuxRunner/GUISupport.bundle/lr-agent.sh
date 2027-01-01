@@ -7,6 +7,13 @@
 projects="$HOME/Projects"
 mkdir -p "$projects" 2>/dev/null && cd "$projects" || cd "$HOME" || exit 1
 export TERM="${TERM:-xterm-256color}" COLORTERM="${COLORTERM:-truecolor}"
+if [ "${1:-} ${2:-}" = "claude --continue" ]; then
+    began=$(date +%s)
+    "$@"; status=$?
+    # It fails at once when this folder has no chat yet: start a new one.
+    { [ "$status" -ne 0 ] && [ $(($(date +%s) - began)) -lt 30 ]; } || exit "$status"
+    shift 2; set -- claude "$@"
+fi
 if [ -n "${1:-}" ]; then exec "$@"; fi
 have() { command -v "$1" >/dev/null 2>&1; }
 printf '\n\033[1;35m  LinuxRunner Agent Mode\033[0m\n'

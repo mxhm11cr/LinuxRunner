@@ -26,6 +26,8 @@ state=/run/linuxrunner-modes
 # The iphone command for every Linux user (see support-common.sh).
 if [ "$(id -u)" = 0 ] && [ -f ./iphone.sh ]; then
     cmp -s ./iphone.sh /usr/local/bin/iphone 2>/dev/null || { mkdir -p /usr/local/bin && cp ./iphone.sh /usr/local/bin/iphone.new && chmod 755 /usr/local/bin/iphone.new && mv -f /usr/local/bin/iphone.new /usr/local/bin/iphone; } 2>/dev/null
+    # An installed Agent Mode launcher follows app updates.
+    [ ! -f /usr/local/bin/lr-agent ] || cmp -s ./lr-agent.sh /usr/local/bin/lr-agent || { cp ./lr-agent.sh /usr/local/bin/lr-agent.new && chmod 755 /usr/local/bin/lr-agent.new && mv -f /usr/local/bin/lr-agent.new /usr/local/bin/lr-agent; } 2>/dev/null
     chmod a+x /home/mobile /home/mobile/Downloads .. . 2>/dev/null
     mkdir -p ./iphone-requests 2>/dev/null && chmod 1777 ./iphone-requests 2>/dev/null
 fi

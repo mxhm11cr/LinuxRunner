@@ -7,7 +7,9 @@
 #                                Pocket Cloud (~/Pocket Cloud over WebDAV on
 #                                :8081), run as that Linux user
 #   modes.sh stop <mode>         stop it
-#   modes.sh agent <user>        open the Agent Mode launcher as <user>
+#   modes.sh agent <user> [claude|codex|opencode [continue]]
+#                                start that agent as <user>, or without one the
+#                                launcher's menu; continue: Claude's last chat
 #   modes.sh start jellyfin|audiobookshelf|filebrowser|syncthing <user> [folder]
 #                                self-hosted services, run as that user; folder
 #                                is relative to the user's home
@@ -24,6 +26,8 @@ state=/run/linuxrunner-modes
 # The iphone command for every Linux user (see support-common.sh).
 if [ "$(id -u)" = 0 ] && [ -f ./iphone.sh ]; then
     cmp -s ./iphone.sh /usr/local/bin/iphone 2>/dev/null || { mkdir -p /usr/local/bin && cp ./iphone.sh /usr/local/bin/iphone.new && chmod 755 /usr/local/bin/iphone.new && mv -f /usr/local/bin/iphone.new /usr/local/bin/iphone; } 2>/dev/null
+    # An installed Agent Mode launcher follows app updates.
+    [ ! -f /usr/local/bin/lr-agent ] || cmp -s ./lr-agent.sh /usr/local/bin/lr-agent || { cp ./lr-agent.sh /usr/local/bin/lr-agent.new && chmod 755 /usr/local/bin/lr-agent.new && mv -f /usr/local/bin/lr-agent.new /usr/local/bin/lr-agent; } 2>/dev/null
     chmod a+x /home/mobile /home/mobile/Downloads .. . 2>/dev/null
     mkdir -p ./iphone-requests 2>/dev/null && chmod 1777 ./iphone-requests 2>/dev/null
 fi
@@ -574,8 +578,19 @@ case "${1:-status}" in
         user=${2:-root}
         case "$user" in *[!a-z0-9_-]*|'') exit 2;; esac
         have lr-agent || { echo 'Agent Mode is not installed. Install it in Settings > Modes.'; exit 1; }
-        if [ "$user" = root ]; then exec lr-agent; fi
-        exec su -l "$user" -c lr-agent;;
+        case "${3:-}:${4:-}" in
+            :) agent=;;
+            claude:|codex:|opencode:) agent=" $3";;
+            claude:continue) agent=" claude --continue";;
+            *) exit 2;;
+        esac
+        if [ "$user" = root ]; then exec lr-agent$agent; fi
+        # util-linux: su -c starts a new session without a controlling terminal, so
+        # the agent is never told that the screen was resized (keyboard, rotation)
+        # and draws over its own lines.
+        run=-c
+        su --help 2>&1 | grep -q -- --session-command && run=--session-command
+        exec su -l "$user" "$run" "lr-agent$agent";;
     *) exit 2;;
 esac
 write_status > /dev/null

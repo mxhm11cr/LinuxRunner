@@ -373,6 +373,13 @@ session_failed:
 }
 
 #if !ISH_LINUX
+- (BOOL)sessionRunning { return self.sessionPid > 0; }
+- (void)endSession {
+    if (self.sessionPid <= 0) return;
+    self.sessionPid = 0; // its exit is expected; processExited: ignores it
+    [self.sessionTerminal destroy];
+}
+
 - (void)processExited:(NSNotification *)notif {
     int pid = [notif.userInfo[@"pid"] intValue];
     if (pid != self.sessionPid)
